@@ -31,3 +31,6 @@ tests/playwright/.fixtures.json
 tests/playwright/test-results/
 tests/playwright/playwright-report/
 .phpunit.result.cache
+
+# Internal plans: keep local, never commit (public repo)
+docs/plans/
