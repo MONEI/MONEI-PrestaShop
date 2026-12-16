@@ -321,6 +321,25 @@ class ConnectWiringTest extends TestCase
     }
 
     /**
+     * Bug: an agent create skips its row write, so the fetched callback refuses the
+     * payment, or a failed save loses a live payment. Bug: the save after a fast
+     * callback resets the row to id_order 0 and PENDING, so createRefund cannot find
+     * the payment. The check and the save run under the checkout lock the callback
+     * holds.
+     */
+    public function testTheAgentCreateSavesItsRowOnlyWhenNoCallbackDid(): void
+    {
+        $send = $this->method('src/Service/Monei/MoneiService.php', 'sendAgentPayment');
+
+        $this->assertBefore('$payment=$this->sendPaymentRequest($built);', 'try{', $send, 'the create runs outside the save try');
+        $this->assertStringContainsString(
+            'try{$withLock(function()use($payment){if($this->moneiPaymentRepository->findOneById($payment->getId())===null){$this->saveMoneiPayment($payment);}});}catch(\\Exception$ex){',
+            $send
+        );
+        $this->assertStringEndsWith('return$payment;}', $send);
+    }
+
+    /**
      * Bug: a refused connect hides what to do: cap must say to revoke unused keys,
      * not_approved that Live comes after approval and the shop stays in test mode.
      */

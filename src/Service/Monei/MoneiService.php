@@ -11,6 +11,8 @@ use Monei\Model\CreatePaymentRequest;
 use Monei\Model\Payment;
 use Monei\Model\PaymentBillingDetails;
 use Monei\Model\PaymentCustomer;
+use Monei\Model\PaymentPaymentMethodBizumInput;
+use Monei\Model\PaymentPaymentMethodInput;
 use Monei\Model\PaymentTransactionType;
 use Monei\Model\RefundPaymentRequest;
 use PrestaShop\PrestaShop\Adapter\LegacyContext;
@@ -227,12 +229,12 @@ class MoneiService
         }
     }
 
-    public function createMoneiOrderId(int $cartId)
+    public function createMoneiOrderId(int $cartId, ?int $idShop = null)
     {
         // Generate a deterministic 9-character reference for the same cart ID
         // This ensures idempotency - same cart always gets same reference
 
-        $shopId = \Context::getContext()->shop->id;
+        $shopId = $idShop ?? \Context::getContext()->shop->id;
 
         // Get the cookie key - it's always defined in PrestaShop after bootstrap
         // If not defined, load it from parameters.php directly
@@ -575,6 +577,106 @@ class MoneiService
 
     public function createMoneiPayment(\Cart $cart, bool $tokenizeCard = false, int $cardTokenId = 0, string $paymentMethod = '')
     {
+        $built = $this->buildPaymentRequest($cart, $tokenizeCard, $cardTokenId, $paymentMethod);
+
+        try {
+            $moneiPaymentResponse = $this->sendPaymentRequest($built);
+
+            $this->saveMoneiPayment($moneiPaymentResponse);
+
+            return $moneiPaymentResponse;
+        } catch (\Exception $ex) {
+            $errorMessage = $this->extractErrorMessage($ex);
+
+            \Monei::logError('[MONEI] Payment creation failed [cart_id=' . $cart->id
+                . ', order_id=' . $built['request']->getOrderId()
+                . ', error=' . $errorMessage . ']');
+
+            return false;
+        }
+    }
+
+    /**
+     * The create request of an agent order (shop contract v1.2): always SALE, one
+     * instrument, and the checkout id and attempt in the metadata. Its orderId is
+     * hashed with the cart's own shop, so it stays the same in every request.
+     *
+     * @param array $agent the verified agent.order body
+     *
+     * @return array{request: CreatePaymentRequest, customer: \Customer, customerData: PaymentCustomer|null, idShop: int}
+     *
+     * @throws MoneiException when the cart cannot be built into a request
+     */
+    public function buildAgentPayment(\Cart $cart, array $agent): array
+    {
+        $isBizum = isset($agent['bizumPhone']);
+        $built = $this->buildPaymentRequest($cart, false, 0, $isBizum ? 'bizum' : 'card');
+        $request = $built['request'];
+
+        $request->setOrderId($this->createMoneiOrderId((int) $cart->id, (int) $cart->id_shop));
+
+        $metadata = $request->getMetadata();
+        $metadata->agentCheckoutId = $agent['agentCheckoutId'];
+        $metadata->attempt = $agent['attempt'];
+
+        if ($isBizum) {
+            $request->setAllowedPaymentMethods(['bizum']);
+            $request->setPaymentMethod(new PaymentPaymentMethodInput([
+                'bizum' => new PaymentPaymentMethodBizumInput(['phone_number' => $agent['bizumPhone']]),
+            ]));
+        } else {
+            $request->setAllowedPaymentMethods(['card']);
+            $request->setSessionId($agent['sessionId']);
+        }
+
+        $request->setTransactionType(PaymentTransactionType::SALE);
+        $request->setAutoRecover(false);
+        $request->setCompleteUrl($this->legacyContext->getContext()->link->getPageLink('guest-tracking'));
+        // Not setCancelUrl(null), which throws, and not offsetUnset(), which breaks
+        // the serialization of the request.
+        $request->offsetSet('cancel_url', null);
+
+        return $built;
+    }
+
+    /**
+     * Send an agent create. A failure of the row save after a good create still
+     * returns the payment: the money may move, so the order step must answer it.
+     *
+     * @param array $built from buildAgentPayment
+     * @param callable $withLock runs a callable under the checkout lock, which the
+     *                           callback of the same checkout holds too
+     *
+     * @throws MoneiException when the request is not sent
+     * @throws \Monei\ApiException when MONEI refuses the create
+     */
+    public function sendAgentPayment(array $built, callable $withLock): Payment
+    {
+        $payment = $this->sendPaymentRequest($built);
+
+        try {
+            $withLock(function () use ($payment) {
+                // A fast callback may already have saved the row with its order and
+                // status, and a save here would reset both.
+                if ($this->moneiPaymentRepository->findOneById($payment->getId()) === null) {
+                    $this->saveMoneiPayment($payment);
+                }
+            });
+        } catch (\Exception $ex) {
+            \Monei::logError('[MONEI] Agent payment row save failed [payment_id=' . $payment->getId()
+                . ', error=' . $this->extractErrorMessage($ex) . ']');
+        }
+
+        return $payment;
+    }
+
+    /**
+     * @return array{request: CreatePaymentRequest, customer: \Customer, customerData: PaymentCustomer|null, idShop: int}
+     *
+     * @throws MoneiException when the cart cannot be built into a request
+     */
+    private function buildPaymentRequest(\Cart $cart, bool $tokenizeCard, int $cardTokenId, string $paymentMethod): array
+    {
         if (!$cart) {
             throw new MoneiException('The cart could not be loaded correctly');
         }
@@ -714,55 +816,62 @@ class MoneiService
             $createPaymentRequest->setTransactionType(PaymentTransactionType::SALE);
         }
 
-        try {
-            $moneiClient = $this->getMoneiClient();
+        return [
+            'request' => $createPaymentRequest,
+            'customer' => $customer,
+            'customerData' => $customerData,
+            'idShop' => (int) \Context::getContext()->shop->id,
+        ];
+    }
 
-            if (!isset($moneiClient->payments)) {
-                throw new MoneiException('Monei client payments not initialized', MoneiException::MONEI_CLIENT_NOT_INITIALIZED);
-            }
+    /**
+     * Make the SDK create, and nothing else.
+     *
+     * @param array $built from buildPaymentRequest
+     *
+     * @throws MoneiException when the request is not sent
+     */
+    private function sendPaymentRequest(array $built): Payment
+    {
+        $createPaymentRequest = $built['request'];
+        $customer = $built['customer'];
+        $customerData = $built['customerData'];
 
-            if (!$createPaymentRequest->valid()) {
-                throw new MoneiException('The payment request is not valid', MoneiException::PAYMENT_REQUEST_NOT_VALID);
-            }
+        $moneiClient = $this->getMoneiClient();
 
-            if ($this->customerService !== null) {
-                $idShop = (int) \Context::getContext()->shop->id;
-
-                PaymentCustomerLink::link(
-                    $this->customerService,
-                    $createPaymentRequest,
-                    $idShop,
-                    (int) $customer->id,
-                    (bool) $customer->is_guest,
-                    (bool) $customer->deleted,
-                    $customerData
-                );
-
-                $moneiPaymentResponse = PaymentCustomerLink::create(
-                    $this->customerService,
-                    $createPaymentRequest,
-                    $idShop,
-                    (int) $customer->id,
-                    static function (CreatePaymentRequest $request) use ($moneiClient) {
-                        return $moneiClient->payments->create($request);
-                    }
-                );
-            } else {
-                $moneiPaymentResponse = $moneiClient->payments->create($createPaymentRequest);
-            }
-
-            $this->saveMoneiPayment($moneiPaymentResponse);
-
-            return $moneiPaymentResponse;
-        } catch (\Exception $ex) {
-            $errorMessage = $this->extractErrorMessage($ex);
-
-            \Monei::logError('[MONEI] Payment creation failed [cart_id=' . $cart->id
-                . ', order_id=' . $orderId
-                . ', error=' . $errorMessage . ']');
-
-            return false;
+        if (!isset($moneiClient->payments)) {
+            throw new MoneiException('Monei client payments not initialized', MoneiException::MONEI_CLIENT_NOT_INITIALIZED);
         }
+
+        if (!$createPaymentRequest->valid()) {
+            throw new MoneiException('The payment request is not valid', MoneiException::PAYMENT_REQUEST_NOT_VALID);
+        }
+
+        if ($this->customerService !== null) {
+            $idShop = $built['idShop'];
+
+            PaymentCustomerLink::link(
+                $this->customerService,
+                $createPaymentRequest,
+                $idShop,
+                (int) $customer->id,
+                (bool) $customer->is_guest,
+                (bool) $customer->deleted,
+                $customerData
+            );
+
+            return PaymentCustomerLink::create(
+                $this->customerService,
+                $createPaymentRequest,
+                $idShop,
+                (int) $customer->id,
+                static function (CreatePaymentRequest $request) use ($moneiClient) {
+                    return $moneiClient->payments->create($request);
+                }
+            );
+        }
+
+        return $moneiClient->payments->create($createPaymentRequest);
     }
 
     public function createRefund(int $orderId, int $amount, int $employeeId, string $reason)

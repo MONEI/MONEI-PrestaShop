@@ -4,6 +4,7 @@ const {
     MOUNT,
     expectCardFieldsReady,
     completeThreeDs,
+    expectCreatePayload,
     expectOrderConfirmation,
     fillCard,
     goToPaymentStep,
@@ -12,6 +13,12 @@ const {
 } = require('../utils/checkout');
 const { mappingsFor } = require('../utils/customers');
 const { mysql } = require('../utils/ps-cli');
+
+/**
+ * The simple product (the mug, 11.90 with tax) with free shipping to Spain, in
+ * minor units.
+ */
+const CART_TOTAL = 1190;
 
 /**
  * Regression net for the JavaScript extraction in Task 4.
@@ -67,9 +74,42 @@ test.describe('baseline: card', () => {
         // being created and the confirmation page rendering.
         expect(details).toMatch(/4414/);
 
+        // Sale mode charges at once: an AUTH create would end AUTHORIZED.
+        expect(expectCreatePayload(email, CART_TOTAL).status).toBe('SUCCEEDED');
+
         // A guest has an id_customer too, but is never linked to a MONEI customer.
         const idGuest = mysql(`SELECT id_customer FROM ps_customer WHERE email = '${email}';`);
         expect(idGuest).not.toBe('');
         expect(mappingsFor(idGuest)).toEqual([]);
+    });
+
+    // The create's callbackUrl: the order must not depend on the shopper's browser
+    // coming back to the shop.
+    test('the webhook makes the order when the return to the shop is blocked', async ({ page }) => {
+        let returned = false;
+        await page.route(/\/module\/monei\/confirmation|controller=confirmation/, (route) => {
+            returned = true;
+
+            return route.abort();
+        });
+
+        const email = await goToPaymentStep(page);
+        await selectPaymentOption(page, /credit card/i);
+        await expectCardFieldsReady(page);
+        await fillCard(page, CARDS.direct);
+        await placeOrder(page);
+        await completeThreeDs(page, 'Complete', () => returned);
+
+        expect(returned, 'the browser never tried to return to the shop').toBe(true);
+        await expect
+            .poll(
+                () =>
+                    mysql(
+                        `SELECT COUNT(*) FROM ps_orders o JOIN ps_customer c ON c.id_customer = o.id_customer ` +
+                            `WHERE c.email = '${email}';`
+                    ),
+                { timeout: 90000, message: 'the webhook made no order' }
+            )
+            .toBe('1');
     });
 });

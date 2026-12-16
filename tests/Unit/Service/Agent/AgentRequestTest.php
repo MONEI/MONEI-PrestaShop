@@ -40,6 +40,10 @@ class AgentRequestTest extends TestCase
             'an uppercase-hex checkout id' => [['agentCheckoutId' => 'ucs_0123456789ABCDEF0123456789ABCDEF']],
             'a 37-char checkout id' => [['agentCheckoutId' => 'ucs_0123456789abcdef0123456789abcdef0']],
             'empty lines' => [['lines' => []]],
+            // v1.2 Types: an id the quote echoes as an integer makes MONEI refuse the answer (test 27).
+            'an integer line id' => [['lines' => [['id' => 42, 'quantity' => 1]]]],
+            'an empty line id' => [['lines' => [['id' => '', 'quantity' => 1]]]],
+            'an empty selectedShipping' => [['selectedShipping' => '']],
         ];
     }
 

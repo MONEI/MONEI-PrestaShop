@@ -18,13 +18,13 @@ final class AgentRequest
         if (!self::isCheckoutId($data['agentCheckoutId'] ?? null)
             || !is_string($data['currency'] ?? null) || !preg_match('/^[A-Z]{3}\z/', $data['currency'])
             || !is_array($data['lines'] ?? null) || !$data['lines']
-            || (isset($data['selectedShipping']) && !is_string($data['selectedShipping']))) {
+            || (isset($data['selectedShipping']) && !self::isNonEmptyString($data['selectedShipping']))) {
             return false;
         }
 
         foreach ($data['lines'] as $line) {
             $id = is_array($line) ? ($line['id'] ?? null) : null;
-            if ((!is_string($id) && !is_int($id)) || !is_int($line['quantity'] ?? null) || $line['quantity'] < 1) {
+            if (!self::isNonEmptyString($id) || !is_int($line['quantity'] ?? null) || $line['quantity'] < 1) {
                 return false;
             }
         }
@@ -57,6 +57,14 @@ final class AgentRequest
             && is_string($buyer['name'] ?? null) && trim($buyer['name']) !== ''
             && is_string($buyer['email'] ?? null) && filter_var($buyer['email'], FILTER_VALIDATE_EMAIL) !== false
             && (!isset($buyer['phone']) || is_string($buyer['phone']));
+    }
+
+    /**
+     * @param mixed $value
+     */
+    private static function isNonEmptyString($value): bool
+    {
+        return is_string($value) && $value !== '';
     }
 
     /**

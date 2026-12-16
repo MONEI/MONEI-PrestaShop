@@ -1,4 +1,4 @@
-const { test, expect } = require('../utils/test');
+const { test, expect, useDevMoneiJs } = require('../utils/test');
 const { baseUrl, supportsThreeDs, THREE_DS_SKIP_REASON } = require('../utils/env');
 const { getConfig, mysql, psEval, setConfig } = require('../utils/ps-cli');
 const {
@@ -7,8 +7,10 @@ const {
     acceptConsents,
     addToCartAndCheckout,
     chooseShipping,
+    acceptTerms,
     completeThreeDs,
     expectCardFieldsReady,
+    expectCreatePayload,
     expectOrderConfirmation,
     fillAddress,
     fillCard,
@@ -69,6 +71,7 @@ test.describe('customers: registered buyer', () => {
         tokenize = getConfig('MONEI_TOKENIZE');
         setConfig('MONEI_TOKENIZE', '1');
         page = await browser.newPage({ baseURL: baseUrl() });
+        await useDevMoneiJs(page);
     });
 
     test.afterAll(async () => {
@@ -135,7 +138,30 @@ test.describe('customers: registered buyer', () => {
         token = mysql(
             `SELECT tokenized FROM ps_monei2_customer_card WHERE id_customer = ${idCustomer};`
         );
+        // The mug, 11.90 with tax, with free shipping to Spain.
+        expect(expectCreatePayload(email, 1190).paymentToken).toBe(token);
         expect(moneiPaymentMethods(moneiCustomerId)).toContain(token);
+    });
+
+    test('a payment with the saved card is linked and charges its token', async () => {
+        test.skip(!token, 'needs the saved card from the previous test');
+
+        await addToCartAndCheckout(page);
+        // Signed in with a saved address: confirm it, then the carrier.
+        const addresses = page.locator('#checkout-addresses-step');
+        if (/-current/.test((await addresses.getAttribute('class')) || '')) {
+            await addresses.locator('[type="submit"]').first().click();
+        }
+        await chooseShipping(page);
+        await selectPaymentOption(page, /4414/);
+        await acceptTerms(page);
+        await page.locator('#payment-confirmation button[type="submit"]').click();
+        await completeThreeDs(page);
+        await expectOrderConfirmation(page);
+
+        const payment = expectCreatePayload(email, 1190);
+        expect(payment.customerId).toBe(moneiCustomerId);
+        expect(payment.paymentToken).toBe(token);
     });
 
     test('a card delete without a valid token is refused', async () => {

@@ -113,6 +113,35 @@ const moneiPaymentMethods = (moneiCustomerId) => {
 const paymentCustomerId = (paymentId) =>
     psEval(`${CLIENT}echo (string) $c->payments->get('${paymentId}')->getCustomerId();`);
 
+/**
+ * @return {Object} The payment as MONEI returns it
+ */
+const moneiPayment = (paymentId) =>
+    JSON.parse(psEval(`${CLIENT}echo json_encode($c->payments->get('${paymentId}'));`));
+
+/**
+ * @return {{idPayment: string, idCart: string, idShop: string}} The newest MONEI
+ *         payment row of the buyer's carts, and its cart
+ */
+const latestPaymentOf = (email) => {
+    const [idPayment = '', idCart = '', idShop = ''] = mysql(
+        `SELECT p.id_payment, c.id_cart, c.id_shop FROM ps_monei2_payment p ` +
+            `JOIN ps_cart c ON c.id_cart = p.id_cart JOIN ps_customer cu ON cu.id_customer = c.id_customer ` +
+            `WHERE cu.email = '${email}' ORDER BY p.date_add DESC LIMIT 1;`
+    ).split('\t');
+
+    return { idCart, idPayment, idShop };
+};
+
+/**
+ * The MONEI orderId of a cart, spelled out from createMoneiOrderId (cart id, shop id
+ * and cookie key), so a change to what the create sends fails here.
+ */
+const moneiOrderIdFor = (idCart, idShop) =>
+    psEval(
+        `echo strtoupper(substr(base_convert(sha1('${Number(idCart)}-${Number(idShop)}-' . _COOKIE_KEY_), 16, 36), 0, 9));`
+    );
+
 module.exports = {
     SHOP_CONTEXT,
     cardsOf,
@@ -120,7 +149,10 @@ module.exports = {
     createPsCustomer,
     deleteMoneiCustomer,
     isUuid,
+    latestPaymentOf,
     mappingsFor,
+    moneiOrderIdFor,
+    moneiPayment,
     moneiCustomerStatus,
     moneiPaymentMethods,
     paymentCustomerId,
