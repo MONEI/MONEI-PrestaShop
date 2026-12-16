@@ -34,6 +34,9 @@ class ArchitectureTest extends TestCase
         'src/Service/Agent/AgentRegistration.php',
         'src/Service/Agent/AgentQuoteMath.php',
         'src/Service/Agent/AgentAddress.php',
+        'src/Service/Agent/AgentOrder.php',
+        'src/Service/Agent/AgentShopInterface.php',
+        'src/Service/Agent/AgentAttemptStoreInterface.php',
     ];
 
     public function testPureClassesReferenceNoGuardedOrPrestaShopClass(): void
