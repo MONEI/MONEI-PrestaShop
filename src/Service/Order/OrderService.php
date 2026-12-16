@@ -556,6 +556,7 @@ class OrderService
         $context = \Context::getContext();
         $context->monei_order_reference = $moneiPayment->getOrderId();
 
+        $this->withdrawInvalidCartRules($cart, $customer);
         $cartAmount = $this->moneiService->getCartAmount($cart->getSummaryDetails(null, true), (int) $cart->id_currency);
         $cartCurrency = (string) (new \Currency((int) $cart->id_currency))->iso_code;
         $paymentMatchesCart = PaymentAmountMatcher::matches(
@@ -620,6 +621,27 @@ class OrderService
         }
 
         return $order;
+    }
+
+    /**
+     * Withdraw the cart rules that are no longer valid, such as one that expired after
+     * the payment was created. validateOrder reads the cart total before it withdraws
+     * them, so without this a payment at the old price gives a paid order. With a
+     * withdrawn promo code and a customer, validateOrder also redirects and exits,
+     * and no order is made.
+     *
+     * The context is the order cart's, as validateOrder sets it: checkValidity reads
+     * the context customer and currency.
+     */
+    private function withdrawInvalidCartRules(\Cart $cart, \Customer $customer): void
+    {
+        $context = \Context::getContext();
+        $context->cart = $cart;
+        $context->customer = $customer;
+        $context->currency = new \Currency((int) $cart->id_currency);
+        \CartRule::autoRemoveFromCart($context);
+        \Cart::resetStaticCache();
+        \CartRule::resetStaticCache();
     }
 
     private function handlePostOrderCreation($redirectToConfirmationPage, $cart, $customer, $order)

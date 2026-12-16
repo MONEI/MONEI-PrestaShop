@@ -304,6 +304,24 @@ class ConnectWiringTest extends TestCase
     }
 
     /**
+     * Bug: a cart rule expires between the payment and the callback, and the order is
+     * paid at the old price. validateOrder reads the cart total before it withdraws
+     * the rule, so the module must withdraw it before its own amount check, with the
+     * order cart's customer and currency in the context.
+     */
+    public function testInvalidCartRulesAreWithdrawnBeforeTheNewOrderAmountCheck(): void
+    {
+        $orders = 'src/Service/Order/OrderService.php';
+        $create = $this->method($orders, 'createNewOrder');
+        $this->assertBefore('$this->withdrawInvalidCartRules($cart,$customer);', '$cartAmount=$this->moneiService->getCartAmount(', $create, 'the withdrawal comes before the amount check');
+
+        $withdraw = $this->method($orders, 'withdrawInvalidCartRules');
+        $this->assertBefore('$context->cart=$cart;', '\CartRule::autoRemoveFromCart($context);', $withdraw, 'the context holds the order cart');
+        $this->assertBefore('$context->customer=$customer;', '\CartRule::autoRemoveFromCart($context);', $withdraw, 'the context holds the order customer');
+        $this->assertBefore('$context->currency=new\Currency((int)$cart->id_currency);', '\CartRule::autoRemoveFromCart($context);', $withdraw, 'the context holds the cart currency');
+    }
+
+    /**
      * Bug: a shop that cannot connect (an http shop) is invited to connect anyway.
      */
     public function testTheNoticeShowsOnlyWhereConnectCanShow(): void
