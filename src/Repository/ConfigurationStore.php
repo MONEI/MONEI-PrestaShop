@@ -28,6 +28,14 @@ class ConfigurationStore implements ConfigurationStoreInterface
         \Configuration::updateValue($key, $value, false, $idShopGroup, $idShop);
     }
 
+    public function refresh(): void
+    {
+        // loadConfiguration() only adds rows to the cache, and updateValue() skips
+        // a write equal to the cached value, so the cache is cleared first.
+        \Configuration::resetStaticCache();
+        \Configuration::loadConfiguration();
+    }
+
     public function getGlobal(string $key): ?string
     {
         $rows = \Db::getInstance()->executeS(

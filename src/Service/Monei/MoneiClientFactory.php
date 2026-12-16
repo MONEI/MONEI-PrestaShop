@@ -21,9 +21,22 @@ final class MoneiClientFactory
 {
     public static function create(string $apiKey, string $userAgent): MoneiClient
     {
-        $client = new MoneiClient($apiKey, new \Monei\Configuration());
+        $config = new \Monei\Configuration();
+        $config->setHost(self::apiBaseUrl());
+        $client = new MoneiClient($apiKey, $config);
         $client->setUserAgent($userAgent);
 
         return $client;
+    }
+
+    /**
+     * MONEI_API_ENVIRONMENT=dev (a constant, else an environment variable) opts
+     * into the MONEI dev stack, where the dev Connect keys live.
+     */
+    public static function apiBaseUrl(): string
+    {
+        $environment = defined('MONEI_API_ENVIRONMENT') ? constant('MONEI_API_ENVIRONMENT') : getenv('MONEI_API_ENVIRONMENT');
+
+        return $environment === 'dev' ? 'https://api.monei-dev.com/v1' : 'https://api.monei.com/v1';
     }
 }

@@ -86,6 +86,31 @@ $sql[] = 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'monei2_customer` (
     UNIQUE KEY `monei2_customer_link` (`id_customer`, `account_id`, `mode`)
 ) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8;';
 
+// Agent checkouts and their payment attempts. The ids are ascii_bin: the default
+// utf8 collation is case-insensitive, and `ucs_a…` and `ucs_A…` are two checkouts.
+$sql[] = 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'monei2_agent_checkout` (
+    `checkout_id` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    `id_customer` INT(11) NOT NULL,
+    `id_quote_cart` INT(11) DEFAULT NULL,
+    `id_shop` INT(11) NOT NULL,
+    `mode` CHAR(4) NOT NULL,
+    `id_cart` INT(11) DEFAULT NULL,
+    `order_ref` VARCHAR(16) DEFAULT NULL,
+    PRIMARY KEY (`checkout_id`)
+) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8;';
+
+$sql[] = 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'monei2_agent_attempt` (
+    `checkout_id` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    `attempt` BIGINT UNSIGNED NOT NULL,
+    `amount` BIGINT UNSIGNED NOT NULL,
+    `currency` CHAR(3) NOT NULL,
+    `lines_hash` CHAR(64) CHARACTER SET ascii NOT NULL,
+    `state` VARCHAR(16) NOT NULL,
+    `started_at` BIGINT UNSIGNED NOT NULL,
+    `result` TEXT DEFAULT NULL,
+    PRIMARY KEY (`checkout_id`, `attempt`)
+) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8;';
+
 // Execute SQL queries
 foreach ($sql as $query) {
     if (Db::getInstance()->execute($query) === false) {

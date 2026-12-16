@@ -117,3 +117,41 @@ test.describe('upgrade to 2.2.0', () => {
         expect(getConfig('MONEI_CAPTURE_STATUS')).toBe('');
     });
 });
+
+const AGENT_TABLES = ['ps_monei2_agent_checkout', 'ps_monei2_agent_attempt'];
+
+const tableExists = (table) => mysql(`SHOW TABLES LIKE '${table}';`) !== '';
+
+// The collation of a table's checkout_id primary key column, empty when it is not
+// the primary key.
+const checkoutIdKeyCollation = (table) =>
+    mysql(
+        'SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ' +
+            `AND TABLE_NAME = '${table}' AND COLUMN_NAME = 'checkout_id' AND COLUMN_KEY = 'PRI';`
+    );
+
+test.describe('upgrade to 2.4.0', () => {
+    test('creates the agent tables and leaves agent sales off', async () => {
+        // Rewind to the state a 2.3.3 merchant is in: no agent tables.
+        setInstalledVersion('2.3.3');
+        AGENT_TABLES.forEach((table) => mysql(`DROP TABLE IF EXISTS ${table};`));
+        AGENT_TABLES.forEach((table) =>
+            expect(tableExists(table), `${table} should start dropped`).toBe(false)
+        );
+
+        upgradeModule();
+
+        // A failed script leaves the rewound version in place.
+        expect(installedVersion()).not.toBe('2.3.3');
+        // A case-insensitive key would make ucs_a… and ucs_A… one checkout.
+        AGENT_TABLES.forEach((table) =>
+            expect(checkoutIdKeyCollation(table), `${table} should key on ascii_bin`).toBe(
+                'ascii_bin'
+            )
+        );
+        // Agent sales change what MONEI advertises, so a merchant opts in.
+        expect(
+            mysql("SELECT COUNT(*) FROM ps_configuration WHERE name LIKE 'MONEI\\_AGENT\\_%';")
+        ).toBe('0');
+    });
+});

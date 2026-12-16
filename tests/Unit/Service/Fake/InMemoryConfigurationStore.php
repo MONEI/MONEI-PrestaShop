@@ -40,6 +40,11 @@ final class InMemoryConfigurationStore implements ConfigurationStoreInterface
         $this->values[($idShop ? '0' : (string) $idShopGroup) . ':' . $idShop . ':' . $key] = $value;
     }
 
+    public function refresh(): void
+    {
+        // One request: there is no cache to drop.
+    }
+
     public function getGlobal(string $key): ?string
     {
         return $this->globals[$key] ?? null;

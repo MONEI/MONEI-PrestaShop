@@ -19,6 +19,12 @@ interface ConfigurationStoreInterface
     public function set(string $key, string $value, int $idShopGroup, int $idShop): void;
 
     /**
+     * Drop this request's cached values and read them again, so get() and set()
+     * see what other requests wrote since. Call it once a lock is held.
+     */
+    public function refresh(): void;
+
+    /**
      * A row of no shop, read past every cache.
      */
     public function getGlobal(string $key): ?string;
