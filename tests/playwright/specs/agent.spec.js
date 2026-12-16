@@ -43,6 +43,13 @@ const CANARIAS = {
     address_locality: 'Las Palmas de Gran Canaria',
     postal_code: '35001',
 };
+const PARIS = {
+    ...MADRID,
+    street_address: '1 Rue de Rivoli',
+    address_locality: 'Paris',
+    postal_code: '75001',
+    address_country: 'FR',
+};
 const NEW_YORK = {
     first_name: 'John',
     last_name: 'Doe',
@@ -853,6 +860,22 @@ test.describe('agent seller: quote and order routes', () => {
             expect(virtual.body.totals.total).toBe(900);
         });
 
+        test('a second Spanish quote of one checkout prices the new postcode', async ({
+            request,
+        }) => {
+            // Bug caught: the address is saved through AddressWithoutIdNumber while core
+            // reads an \\Address it cached earlier in the request, so a move from Madrid
+            // to Canarias is taxed at 21 % instead of 7 %, and a real payment is held.
+            const id = newCheckoutId();
+            const taxOf = async (address) =>
+                (await answer(await post(request, 'quote', quoteBody({ id, address })))).body.totals
+                    .tax;
+            // One unit of product 6, 11.90 net: 21 % is 2.50, 7 % is 0.83.
+            expect(await taxOf(MADRID)).toBe(250);
+            expect(await taxOf(CANARIAS)).toBe(83);
+            expect(await taxOf(MADRID)).toBe(250);
+        });
+
         test('a Spanish address with no DNI is quoted with shipping', async ({ request }) => {
             // Bug caught: a stock Spanish shop sells nothing physical to agents, because
             // core refuses an address with no DNI and no agent sends one.
@@ -1321,6 +1344,36 @@ test.describe('agent seller: quote and order routes', () => {
                     `SELECT CONCAT(c.iso_code, '|', IFNULL(a.dni, '')) FROM ps_orders o JOIN ps_address a ON a.id_address = o.id_address_delivery JOIN ps_country c ON c.id_country = a.id_country WHERE o.id_order = ${placed.idOrder};`
                 )
             ).toBe('ES|');
+        });
+
+        test('a Spanish billing address with no DNI is the invoice address, with a note', async ({
+            request,
+        }) => {
+            // Bug caught: a billing address of a DNI country is refused, so the invoice
+            // carries the French delivery address; or staff get no hint the NIF is missing.
+            const args = { id: newCheckoutId(), address: PARIS, selected: CARRIER };
+            const quote = await answer(await post(request, 'quote', quoteBody(args)));
+            expect(quote.status).toBe(200);
+            const order = await answer(
+                await post(request, 'order', {
+                    ...orderBody({ ...args, expectedTotal: quote.body.totals.total }),
+                    billingAddress: MADRID,
+                })
+            );
+            expect(order.body.paymentId, JSON.stringify(order.body)).toBeTruthy();
+            const idCart = checkoutRow(args.id).idCart;
+            expect((await callback(request, succeeded(order.body.paymentId))).status()).toBe(200);
+
+            const placed = orderOfCart(idCart);
+            expect(placed.state).toBe(2);
+            expect(count(placed.note, 'sent no ID number (DNI/NIF) for the invoice address.')).toBe(
+                1
+            );
+            expect(
+                mysql(
+                    `SELECT CONCAT(d.postcode, '|', i.postcode, '|', IFNULL(i.dni, '')) FROM ps_orders o JOIN ps_address d ON d.id_address = o.id_address_delivery JOIN ps_address i ON i.id_address = o.id_address_invoice WHERE o.id_order = ${placed.idOrder};`
+                )
+            ).toBe('75001|28013|');
         });
 
         test('a test payment still pays its order after the shop switches to live', async ({

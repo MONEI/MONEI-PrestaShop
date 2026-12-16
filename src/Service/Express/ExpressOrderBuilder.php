@@ -117,8 +117,10 @@ class ExpressOrderBuilder
      * is right whenever the wallet returned a single contact. When it returned
      * two, the invoice address must be the billing one, or the invoice carries
      * the wrong details.
+     *
+     * @param \Address|null $address The new address object to fill, a plain \Address by default
      */
-    public function applyBillingAddress(\Context $context, \Cart $cart, \Customer $customer, array $normalized, \Address $delivery): \Address
+    public function applyBillingAddress(\Context $context, \Cart $cart, \Customer $customer, array $normalized, \Address $delivery, ?\Address $address = null): \Address
     {
         $countryId = (int) \Country::getByIso($normalized['countryIso']);
 
@@ -126,7 +128,7 @@ class ExpressOrderBuilder
             return $delivery;
         }
 
-        $address = new \Address();
+        $address = $address ?? new \Address();
         $address->id_customer = (int) $customer->id;
         $address->id_country = $countryId;
         $address->alias = 'MONEI Express billing';

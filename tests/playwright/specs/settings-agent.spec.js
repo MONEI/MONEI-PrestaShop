@@ -1,5 +1,6 @@
 const { test, expect } = require('../utils/test');
 const { openModuleConfiguration } = require('../utils/admin');
+const { baseUrl } = require('../utils/env');
 const { mysql, psEval } = require('../utils/ps-cli');
 
 /**
@@ -11,7 +12,6 @@ const { mysql, psEval } = require('../utils/ps-cli');
  * afterAll disables them with the same keys before it restores the rows.
  */
 
-const DOMAIN = 'https://prestashop.monei-dev-tunnel.com';
 const REGISTRATION = 'MONEI_AGENT_REGISTRATION_TEST';
 const KEYS = [
     'MONEI_API_KEY',
@@ -43,17 +43,27 @@ const RECONNECT = 'Reconnect with MONEI to sell through AI agents';
 const php64 = (value) =>
     `json_decode(base64_decode('${Buffer.from(JSON.stringify(value)).toString('base64')}'), true)`;
 
-const snapshotConfig = (names) =>
-    JSON.parse(
-        psEval(
-            `echo json_encode(Db::getInstance()->executeS("SELECT id_configuration, id_shop_group, id_shop, name, value FROM "._DB_PREFIX_."configuration WHERE name IN ('${names.join("','")}')", true, false));`
-        )
+let snapshots = 0;
+
+/**
+ * Copy the rows to a table of their own. The keys stay inside MySQL, so they
+ * never pass through a command line or a test report.
+ *
+ * @return {string} the table restoreConfig() needs
+ */
+const snapshotConfig = (names) => {
+    snapshots += 1;
+    const table = `ps_e2e_agent_config_${snapshots}`;
+    mysql(
+        `DROP TABLE IF EXISTS ${table}; CREATE TABLE ${table} AS SELECT * FROM ps_configuration WHERE name IN ('${names.join("','")}');`
     );
 
-const restoreConfig = (names, rows) =>
-    psEval(
-        `$db = Db::getInstance(); $db->execute("DELETE FROM "._DB_PREFIX_."configuration WHERE name IN ('${names.join("','")}')");` +
-            `foreach (${php64(rows)} as $r) { $r['date_add'] = $r['date_upd'] = date('Y-m-d H:i:s'); $db->insert('configuration', $r, true); }`
+    return table;
+};
+
+const restoreConfig = (names, table) =>
+    mysql(
+        `DELETE FROM ps_configuration WHERE name IN ('${names.join("','")}'); INSERT INTO ps_configuration SELECT * FROM ${table}; DROP TABLE ${table};`
     );
 
 const setShopValue = (name, value, shop) =>
@@ -102,10 +112,10 @@ const profileStatus = async (request, url) =>
     (await request.get(url, { maxRedirects: 0, failOnStatusCode: false })).status();
 
 test.describe('settings: sell through AI agents', () => {
-    let configRows;
+    let configTable;
 
     test.beforeAll(() => {
-        configRows = snapshotConfig(CONFIG);
+        configTable = snapshotConfig(CONFIG);
         // Shops 1 and 2 have their own Connect test keys, in test mode.
         for (const shop of [1, 2]) {
             expect(
@@ -114,9 +124,10 @@ test.describe('settings: sell through AI agents', () => {
                 )
             ).toBe('mk_48');
         }
+        // A Disconnect leaves '0' and empty rows, which read as never registered.
         expect(
             mysql(
-                "SELECT COUNT(*) FROM ps_configuration WHERE name LIKE 'MONEI\\_AGENT\\_%' AND name <> 'MONEI_AGENT_AVAILABILITY';"
+                "SELECT COUNT(*) FROM ps_configuration WHERE name LIKE 'MONEI\\_AGENT\\_%' AND name <> 'MONEI_AGENT_AVAILABILITY' AND IFNULL(value, '') NOT IN ('', '0');"
             )
         ).toBe('0');
     });
@@ -125,7 +136,7 @@ test.describe('settings: sell through AI agents', () => {
         for (const shop of [1, 2]) {
             deregister(shop);
         }
-        restoreConfig(CONFIG, configRows);
+        restoreConfig(CONFIG, configTable);
     });
 
     test.describe.serial('a registered shop (test 21)', () => {
@@ -157,12 +168,12 @@ test.describe('settings: sell through AI agents', () => {
             const feed = page.locator('#monei-agent-feed');
             mysql("UPDATE ps_configuration SET value = '1' WHERE name = 'PS_REWRITING_SETTINGS';");
             await openModuleConfiguration(page, { shop: 1 });
-            await expect(feed).toHaveText(`${DOMAIN}/monei-agent-feed.jsonl.gz`);
+            await expect(feed).toHaveText(`${baseUrl()}/monei-agent-feed.jsonl.gz`);
 
             mysql("UPDATE ps_configuration SET value = '0' WHERE name = 'PS_REWRITING_SETTINGS';");
             try {
                 await openModuleConfiguration(page, { shop: 1 });
-                await expect(feed).toHaveText(`${DOMAIN}/index.php/monei-agent-feed.jsonl.gz`);
+                await expect(feed).toHaveText(`${baseUrl()}/index.php/monei-agent-feed.jsonl.gz`);
             } finally {
                 mysql(
                     "UPDATE ps_configuration SET value = '1' WHERE name = 'PS_REWRITING_SETTINGS';"
@@ -188,7 +199,7 @@ test.describe('settings: sell through AI agents', () => {
         }) => {
             // Bug caught: Disconnect blanks the keys first, so nothing can disable the
             // AgentShop any more and it stays advertised.
-            const keyRows = snapshotConfig(KEYS);
+            const keyTable = snapshotConfig(KEYS);
             await openModuleConfiguration(page, { shop: 1 });
             await saveToggle(page, true);
             expect(registrationOf(1).enabled).toBe(true);
@@ -211,7 +222,7 @@ test.describe('settings: sell through AI agents', () => {
                 ).toBe('0');
             } finally {
                 // Disconnect only blanks the rows; the keys stay valid at MONEI.
-                restoreConfig(KEYS, keyRows);
+                restoreConfig(KEYS, keyTable);
             }
             expect(
                 mysql(
@@ -270,7 +281,7 @@ test.describe('settings: sell through AI agents', () => {
     test('a pk_ key shows the reconnect prompt', async ({ page }) => {
         // Bug caught: a shop on a manual key never learns that agent sales need a
         // Connect key, because MONEI refuses its registration silently.
-        const keyRows = snapshotConfig(KEYS);
+        const keyTable = snapshotConfig(KEYS);
         setShopValue('MONEI_TEST_API_KEY', `pk_test_${'0'.repeat(32)}`, 1);
         setShopValue('MONEI_AGENT_ENABLED', '1', 1);
         mysql(
@@ -285,7 +296,7 @@ test.describe('settings: sell through AI agents', () => {
             expect(await alerts(page)).toContain(RECONNECT);
             await expect(page.locator('input[name=MONEI_AGENT_ENABLED]')).toHaveCount(2);
         } finally {
-            restoreConfig(KEYS, keyRows);
+            restoreConfig(KEYS, keyTable);
             mysql(
                 `DELETE FROM ps_configuration WHERE name IN ('MONEI_AGENT_ENABLED', '${REGISTRATION}', 'MONEI_AGENT_ADMIN_RETRY') AND id_shop = 1;`
             );

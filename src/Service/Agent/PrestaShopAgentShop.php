@@ -474,7 +474,7 @@ class PrestaShopAgentShop implements AgentShopInterface
         $names = self::names($fields['firstName'], $fields['lastName'], $fallbackName);
         // Only where the country asks for an ID number, so other addresses keep
         // core's actionObjectAddress* hooks.
-        $class = $country->need_identification_number ? AgentDeliveryAddress::class : \Address::class;
+        $class = $country->need_identification_number ? AddressWithoutIdNumber::class : \Address::class;
         $address = new $class((int) $cart->id_address_delivery);
         if (!\Validate::isLoadedObject($address) || $address->alias !== self::ADDRESS_ALIAS || (int) $address->id_customer !== (int) $customer->id) {
             $address = new $class();
@@ -509,7 +509,7 @@ class PrestaShopAgentShop implements AgentShopInterface
         $fields = AgentAddress::fromUcp($ucp);
         $normalized = ExpressAddressNormalizer::normalize($fields);
         $idCountry = $normalized['countryIso'] === '' ? 0 : (int) \Country::getByIso($normalized['countryIso'], true);
-        if (!$idCountry || $normalized['incomplete'] || (new \Country($idCountry))->need_identification_number) {
+        if (!$idCountry || $normalized['incomplete']) {
             return;
         }
 
@@ -518,7 +518,8 @@ class PrestaShopAgentShop implements AgentShopInterface
         $normalized['lastName'] = $names[1];
 
         try {
-            (new ExpressOrderBuilder())->applyBillingAddress($this->context, $cart, $customer, $normalized, $delivery);
+            $address = (new \Country($idCountry))->need_identification_number ? new AddressWithoutIdNumber() : null;
+            (new ExpressOrderBuilder())->applyBillingAddress($this->context, $cart, $customer, $normalized, $delivery, $address);
         } catch (\PrestaShopException $e) {
             // The delivery address stays the invoice address.
         }
@@ -579,6 +580,8 @@ class PrestaShopAgentShop implements AgentShopInterface
         \Cart::resetStaticCache();
         \CartRule::resetStaticCache();
         \Address::resetStaticCache();
+        // Tax reads this; updateQty() fills it before the address is written.
+        \Cache::clean('Address::initialize_*');
         \Product::resetStaticCache();
     }
 

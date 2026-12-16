@@ -159,19 +159,29 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
     }
 
     /**
-     * A new agent order whose delivery country asks for an ID number the agent
-     * did not send (AgentDeliveryAddress): tell staff.
+     * A new agent order with an address whose country asks for an ID number the
+     * agent did not send (AddressWithoutIdNumber): tell staff.
      */
     private function noteMissingIdNumber(int $idCart): void
     {
-        $row = Db::getInstance()->getRow(
-            'SELECT o.`id_order`, a.`id_country`, a.`dni` FROM `' . _DB_PREFIX_ . 'orders` o'
-            . ' JOIN `' . _DB_PREFIX_ . 'address` a ON a.`id_address` = o.`id_address_delivery`'
-            . ' WHERE o.`id_cart` = ' . $idCart . ' ORDER BY o.`id_order` ASC',
+        $rows = Db::getInstance()->executeS(
+            'SELECT o.`id_order`, IF(a.`id_address` = o.`id_address_delivery`, \'delivery\', \'invoice\') AS `type`, a.`id_country`, a.`dni`'
+            . ' FROM `' . _DB_PREFIX_ . 'orders` o'
+            . ' JOIN `' . _DB_PREFIX_ . 'address` a ON a.`id_address` IN (o.`id_address_delivery`, o.`id_address_invoice`)'
+            . ' WHERE o.`id_order` = (SELECT MIN(`id_order`) FROM `' . _DB_PREFIX_ . 'orders` WHERE `id_cart` = ' . $idCart . ')'
+            . ' ORDER BY `type` ASC',
+            true,
             false
         );
-        if ($row && trim((string) $row['dni']) === '' && Address::dniRequired((int) $row['id_country'])) {
-            $this->module->addOrderNote(new Order((int) $row['id_order']), '[MONEI] The AI agent sent no ID number (DNI/NIF) for the delivery address. Ask the buyer for it if you need it.');
+        $missing = [];
+        foreach ($rows ?: [] as $row) {
+            if (trim((string) $row['dni']) === '' && Address::dniRequired((int) $row['id_country'])) {
+                $missing[] = $row['type'];
+            }
+        }
+        if ($missing) {
+            $this->module->addOrderNote(new Order((int) $rows[0]['id_order']), '[MONEI] The AI agent sent no ID number (DNI/NIF) for the '
+                . implode(' and ', $missing) . (count($missing) > 1 ? ' addresses' : ' address') . '. Ask the buyer for it if you need it.');
         }
     }
 
