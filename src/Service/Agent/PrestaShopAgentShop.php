@@ -216,6 +216,49 @@ class PrestaShopAgentShop implements AgentShopInterface
     }
 
     /**
+     * Whether a quote of one unit of this line id gives no not_found or out_of_stock.
+     */
+    public function isSellable(string $id): bool
+    {
+        return !isset($this->sellable($id, 1)['code']);
+    }
+
+    /**
+     * The price of one unit as an address-less quote charges it, minor units: the
+     * guest group, the Context currency, the Context country's tax and the cart's
+     * rounding. Code-less cart rules are not in it; the quote folds them in.
+     *
+     * Core's own calculation with the group given, because getPriceStatic() takes
+     * the group of the Context customer, which is the visitor.
+     */
+    public function unitPrice(int $idProduct, int $idAttribute, bool $withReduction): int
+    {
+        // As getPriceStatic() and the quote's address-less cart locate the tax.
+        $address = \Address::initialize(null, true);
+        $specificPrice = null;
+        $price = \Product::priceCalculation(
+            (int) $this->context->shop->id,
+            $idProduct,
+            $idAttribute,
+            (int) $address->id_country,
+            (int) $address->id_state,
+            $address->postcode,
+            (int) $this->context->currency->id,
+            \Group::isFeatureActive() ? (int) \Configuration::get('PS_GUEST_GROUP') : (int) \Configuration::get('PS_CUSTOMER_GROUP'),
+            1,
+            !\Tax::excludeTaxeOption(),
+            6,
+            false,
+            $withReduction,
+            true,
+            $specificPrice,
+            true
+        );
+
+        return $this->minor(\Tools::ps_round((float) $price, $this->context->getComputingPrecision()), (int) $this->context->currency->id);
+    }
+
+    /**
      * Write the request's lines, address and shipping to a cart. A line the shop
      * cannot sell is left out; priceCart() names it.
      *

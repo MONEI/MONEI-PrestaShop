@@ -130,28 +130,56 @@ const checkoutIdKeyCollation = (table) =>
             `AND TABLE_NAME = '${table}' AND COLUMN_NAME = 'checkout_id' AND COLUMN_KEY = 'PRI';`
     );
 
+// The shops the module's feed hook is attached on.
+const feedHookShops = () =>
+    mysql(
+        'SELECT GROUP_CONCAT(hm.id_shop ORDER BY hm.id_shop) FROM ps_hook_module hm JOIN ps_hook h USING (id_hook) ' +
+            "JOIN ps_module m USING (id_module) WHERE h.name = 'actionDispatcherBefore' AND m.name = 'monei';"
+    );
+
+const AGENT_CONFIG = "name LIKE 'MONEI\\_AGENT\\_%'";
+
 test.describe('upgrade to 2.4.0', () => {
-    test('creates the agent tables and leaves agent sales off', async () => {
-        // Rewind to the state a 2.3.3 merchant is in: no agent tables.
-        setInstalledVersion('2.3.3');
-        AGENT_TABLES.forEach((table) => mysql(`DROP TABLE IF EXISTS ${table};`));
-        AGENT_TABLES.forEach((table) =>
-            expect(tableExists(table), `${table} should start dropped`).toBe(false)
+    test('creates the agent tables, attaches the feed hook on every shop and leaves agent sales off', async () => {
+        // Rewind to the state a 2.3.3 merchant is in: no agent tables, no feed hook
+        // and no agent settings. Other specs leave agent rows; they are set aside in
+        // MySQL and put back.
+        mysql(
+            `DROP TABLE IF EXISTS spec_agent_config; CREATE TABLE spec_agent_config AS SELECT * FROM ps_configuration WHERE ${AGENT_CONFIG};` +
+                ` DELETE FROM ps_configuration WHERE ${AGENT_CONFIG};`
         );
+        try {
+            setInstalledVersion('2.3.3');
+            AGENT_TABLES.forEach((table) => mysql(`DROP TABLE IF EXISTS ${table};`));
+            AGENT_TABLES.forEach((table) =>
+                expect(tableExists(table), `${table} should start dropped`).toBe(false)
+            );
+            mysql(
+                'DELETE hm FROM ps_hook_module hm JOIN ps_hook h USING (id_hook) JOIN ps_module m USING (id_module) ' +
+                    "WHERE h.name = 'actionDispatcherBefore' AND m.name = 'monei';"
+            );
+            expect(feedHookShops()).toBe('NULL');
 
-        upgradeModule();
+            upgradeModule();
 
-        // A failed script leaves the rewound version in place.
-        expect(installedVersion()).not.toBe('2.3.3');
-        // A case-insensitive key would make ucs_a… and ucs_A… one checkout.
-        AGENT_TABLES.forEach((table) =>
-            expect(checkoutIdKeyCollation(table), `${table} should key on ascii_bin`).toBe(
-                'ascii_bin'
-            )
-        );
-        // Agent sales change what MONEI advertises, so a merchant opts in.
-        expect(
-            mysql("SELECT COUNT(*) FROM ps_configuration WHERE name LIKE 'MONEI\\_AGENT\\_%';")
-        ).toBe('0');
+            // A failed script leaves the rewound version in place.
+            expect(installedVersion()).not.toBe('2.3.3');
+            // Bug caught: install() alone registers the hook, so an upgraded shop
+            // serves no feed. The dev stack has shops 1 and 2.
+            expect(feedHookShops()).toBe('1,2');
+            // A case-insensitive key would make ucs_a… and ucs_A… one checkout.
+            AGENT_TABLES.forEach((table) =>
+                expect(checkoutIdKeyCollation(table), `${table} should key on ascii_bin`).toBe(
+                    'ascii_bin'
+                )
+            );
+            // Agent sales change what MONEI advertises, so a merchant opts in.
+            expect(mysql(`SELECT COUNT(*) FROM ps_configuration WHERE ${AGENT_CONFIG};`)).toBe('0');
+        } finally {
+            mysql(
+                `DELETE FROM ps_configuration WHERE ${AGENT_CONFIG}; INSERT INTO ps_configuration SELECT * FROM spec_agent_config;` +
+                    ' DROP TABLE spec_agent_config;'
+            );
+        }
     });
 });

@@ -1,8 +1,9 @@
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { spawn } = require('child_process');
 const { test, expect } = require('../utils/test');
-const { containerName } = require('../utils/env');
-const { mysql, psEval, setStock } = require('../utils/ps-cli');
+const { baseUrl, containerName } = require('../utils/env');
+const { exec, mysql, psEval, setStock } = require('../utils/ps-cli');
 const { moneiOrderIdFor, moneiPayment } = require('../utils/customers');
 
 /**
@@ -588,6 +589,87 @@ const dropCheckouts = () => {
         `DELETE FROM ps_monei2_agent_attempt WHERE ${where}; DELETE FROM ps_monei2_agent_checkout WHERE ${where};`
     );
 };
+
+const FEED = 'monei-agent-feed.jsonl.gz';
+
+/**
+ * A feed path. The settings page shows the fallback (index.php/) with friendly
+ * URLs off and the bare one with them on.
+ */
+const feedPath = (shopPath = '', { fallback = false } = {}) =>
+    `${shopPath}/${fallback ? 'index.php/' : ''}${FEED}`;
+
+/**
+ * Cloudflare keeps a 200 .gz for its max-age, so every request through the tunnel
+ * asks a URL the edge has not seen. The module ignores the query string.
+ */
+const unseen = (path) => `${path}?spec=${crypto.randomBytes(6).toString('hex')}`;
+
+const FEED_FILES = '/var/www/html/var/cache/*/monei/agent-feed-*';
+
+const clearFeedCache = () => exec(['sh', '-c', `rm -f ${FEED_FILES}`]);
+
+const feedFile = (idShop) =>
+    exec(['sh', '-c', `ls /var/www/html/var/cache/*/monei/agent-feed-${idShop}-test.jsonl.gz`]);
+
+const mtime = (file) => Number(exec(['stat', '-c', '%Y', file]));
+
+const ageFile = (file, seconds) => exec(['touch', '-d', `@${now() - seconds}`, file]);
+
+/**
+ * The status and headers the shop's own nginx sends, before Cloudflare. ⚠️ The dev
+ * zone's Browser Cache TTL rewrites Cache-Control to max-age=14400 at the edge, so
+ * the contract's Cache-Control is read here.
+ */
+const originHeaders = (path, method = 'GET') => {
+    const raw = exec([
+        'curl',
+        '-sk',
+        '-o',
+        '/dev/null',
+        '-D',
+        '-',
+        '-X',
+        method,
+        ...(method === 'HEAD' ? ['-I'] : []),
+        '-H',
+        `Host: ${new URL(baseUrl()).host}`,
+        `https://localhost${path}`,
+    ]);
+    const [statusLine, ...lines] = raw.split(/\r?\n/).filter(Boolean);
+    const headers = {};
+    for (const line of lines) {
+        const at = line.indexOf(':');
+        headers[line.slice(0, at).trim().toLowerCase()] = line.slice(at + 1).trim();
+    }
+
+    return { status: Number(statusLine.split(' ')[1]), headers };
+};
+
+/**
+ * @return {object[]} The product objects of a feed body; each line ends with \n
+ */
+const feedRows = (gzip) => {
+    const text = zlib.gunzipSync(gzip).toString('utf8');
+    expect(text === '' || text.endsWith('\n'), 'every line ends with \\n').toBe(true);
+
+    return text
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+};
+
+const getFeed = async (request, path = feedPath()) => {
+    const response = await request.get(unseen(path), { maxRedirects: 0 });
+    expect(response.status(), path).toBe(200);
+
+    return feedRows(await response.body());
+};
+
+const minorOf = (price) => Number(price.split(' ')[0].replace('.', ''));
+
+const setShopConfig = (idShop, name, value) =>
+    psEval(`Configuration::updateValue('${name}', ${php64(value)}, false, 1, ${idShop});`);
 
 test.describe('agent seller: quote and order routes', () => {
     let configRows;
@@ -1902,6 +1984,254 @@ test.describe('agent seller: quote and order routes', () => {
                 expect(order.split('|')[0]).toBe('2');
             } finally {
                 tables.forEach(([table, where], i) => restoreRows(table, where, snapshot[i]));
+            }
+        });
+    });
+    test.describe.serial('product feed (test 20)', () => {
+        test.beforeEach(() => clearFeedCache());
+        test.afterAll(() => clearFeedCache());
+
+        test('every feed URL answers the same gzip JSON Lines with the contract headers', async ({
+            request,
+        }) => {
+            // Bug caught: a URL Business Hub refuses (plain NDJSON, compressed again,
+            // a wrong length) or a feed that differs by URL.
+            try {
+                for (const rewriting of ['1', '0']) {
+                    setEverywhere('PS_REWRITING_SETTINGS', rewriting);
+                    clearFeedCache();
+                    for (const shopPath of ['', '/shop2']) {
+                        const bodies = [];
+                        for (const fallback of [false, true]) {
+                            const path = feedPath(shopPath, { fallback });
+                            const response = await request.get(unseen(path), {
+                                maxRedirects: 0,
+                                headers: { 'Accept-Encoding': 'gzip, br' },
+                            });
+                            const where = `${path}, friendly URLs ${rewriting}`;
+                            expect(response.status(), where).toBe(200);
+                            const headers = response.headers();
+                            const body = await response.body();
+                            expect(headers['content-type'], where).toBe('application/gzip');
+                            expect(headers['content-encoding'], where).toBeUndefined();
+                            expect(Number(headers['content-length']), where).toBe(body.length);
+                            const rows = feedRows(body);
+                            expect(rows.length, where).toBeGreaterThan(0);
+                            rows.forEach((row) => expect(typeof row.item_id).toBe('string'));
+                            bodies.push(JSON.stringify(rows));
+
+                            const origin = originHeaders(path);
+                            expect(origin.status, where).toBe(200);
+                            expect(origin.headers['cache-control'], where).toBe(
+                                'public, max-age=60'
+                            );
+                            expect(origin.headers['content-encoding'], where).toBeUndefined();
+                            expect(origin.headers['set-cookie'], where).toBeUndefined();
+                        }
+                        expect(bodies[1], `${shopPath || 'shop 1'}: both URLs`).toBe(bodies[0]);
+                    }
+                }
+            } finally {
+                setEverywhere('PS_REWRITING_SETTINGS', '1');
+            }
+        });
+
+        test('HEAD answers the GET headers with no body, POST is 405', async ({ request }) => {
+            const get = await request.get(unseen(feedPath()), { maxRedirects: 0 });
+            const head = await request.head(unseen(feedPath()), { maxRedirects: 0 });
+            expect(head.status()).toBe(200);
+            expect(head.headers()['content-type']).toBe('application/gzip');
+            expect(head.headers()['content-length']).toBe(get.headers()['content-length']);
+            expect((await head.body()).length).toBe(0);
+            expect(originHeaders(feedPath(), 'HEAD').headers['cache-control']).toBe(
+                'public, max-age=60'
+            );
+
+            const post = await request.post(unseen(feedPath()), { maxRedirects: 0 });
+            expect(post.status()).toBe(405);
+            expect(post.headers().allow).toBe('GET, HEAD');
+            expect(post.headers()['cache-control']).toBe('no-store');
+        });
+
+        test('inactive, invisible, not orderable and image-less products are left out', async ({
+            request,
+        }) => {
+            // Bug caught: the feed exposes unpublished products, or a row OpenAI refuses.
+            const products = 'id_product IN (7, 8, 10, 15)';
+            const tables = [
+                ['product', products],
+                ['product_shop', products],
+                ['image', 'id_product = 10'],
+                ['image_shop', 'id_product = 10'],
+                ['image_lang', 'id_image IN (SELECT id_image FROM ps_image WHERE id_product = 10)'],
+                [
+                    'product_attribute_image',
+                    'id_image IN (SELECT id_image FROM ps_image WHERE id_product = 10)',
+                ],
+            ];
+            const snapshot = tables.map(([table, where]) => snapshotRows(table, where));
+            try {
+                const before = (await getFeed(request)).map((row) => row.item_id);
+                expect(before).toEqual(expect.arrayContaining(['7', '8', '15', '10-25']));
+                for (const table of ['ps_product', 'ps_product_shop']) {
+                    mysql(
+                        `UPDATE ${table} SET active = 0 WHERE id_product = 7; UPDATE ${table} SET visibility = 'none' WHERE id_product = 8;` +
+                            ` UPDATE ${table} SET available_for_order = 0 WHERE id_product = 15;`
+                    );
+                }
+                mysql(
+                    'DELETE FROM ps_product_attribute_image WHERE id_image IN (SELECT id_image FROM ps_image WHERE id_product = 10);' +
+                        ' DELETE FROM ps_image_lang WHERE id_image IN (SELECT id_image FROM ps_image WHERE id_product = 10);' +
+                        ' DELETE FROM ps_image_shop WHERE id_product = 10; DELETE FROM ps_image WHERE id_product = 10;'
+                );
+                clearFeedCache();
+
+                const ids = (await getFeed(request)).map((row) => row.item_id);
+                expect(ids).toContain('6');
+                expect(
+                    ids.filter((id) => ['7', '8', '15'].includes(id) || id.startsWith('10-'))
+                ).toEqual([]);
+            } finally {
+                tables.forEach(([table, where], i) => restoreRows(table, where, snapshot[i]));
+            }
+        });
+
+        test('every item_id quotes, and its quote total is the feed price', async ({ request }) => {
+            // Bug caught: the feed advertises ids the shop cannot quote, or a price
+            // the buyer is not charged (Woo test_plain_permalink…).
+            const rows = await getFeed(request);
+            expect(rows.map((row) => row.item_id)).toEqual(
+                expect.arrayContaining(['6', '1-1', '12'])
+            );
+            for (const row of rows) {
+                const quote = await answer(
+                    await post(
+                        request,
+                        'quote',
+                        quoteBody({
+                            id: newCheckoutId(),
+                            lines: [{ id: row.item_id, quantity: 1 }],
+                        })
+                    )
+                );
+                expect(quote.status, row.item_id).toBe(200);
+                expect(
+                    codes(quote.body).filter((code) => code !== 'no_shipping'),
+                    row.item_id
+                ).toEqual([]);
+                expect(
+                    quote.body.lines.map((line) => line.id),
+                    row.item_id
+                ).toEqual([row.item_id]);
+                expect(quote.body.totals.total, row.item_id).toBe(
+                    minorOf(row.sale_price || row.price)
+                );
+            }
+        });
+
+        test('a product on a specific-price sale has a sale_price under its price', async ({
+            request,
+        }) => {
+            // Bug caught: a sale shows as the regular price.
+            const regular = (await getFeed(request)).find((row) => row.item_id === '6');
+            expect(regular.sale_price).toBeUndefined();
+            const idSale = psEval(
+                `$p = new SpecificPrice(); $p->id_product = 6; $p->id_product_attribute = 0; $p->id_shop = 0; $p->id_shop_group = 0; $p->id_currency = 0;` +
+                    ` $p->id_country = 0; $p->id_group = 0; $p->id_customer = 0; $p->id_cart = 0; $p->price = -1; $p->from_quantity = 1;` +
+                    ` $p->reduction = 0.25; $p->reduction_tax = 1; $p->reduction_type = 'percentage'; $p->from = '0000-00-00 00:00:00'; $p->to = '0000-00-00 00:00:00';` +
+                    ` $p->add(); echo (int) $p->id;`
+            );
+            try {
+                clearFeedCache();
+                const sale = (await getFeed(request)).find((row) => row.item_id === '6');
+                expect(sale.price).toBe(regular.price);
+                expect(minorOf(sale.sale_price)).toBe(Math.round(minorOf(regular.price) * 0.75));
+            } finally {
+                mysql(`DELETE FROM ps_specific_price WHERE id_specific_price = ${Number(idSale)};`);
+            }
+        });
+
+        test('a cached feed is 404 after toggle off and after a switch to an unregistered mode', async ({
+            request,
+        }) => {
+            // Bug caught: the feed stays live in a cache after agent sales are off.
+            const expectGone = async (path) => {
+                const response = await request.get(unseen(path), { maxRedirects: 0 });
+                expect(response.status(), path).toBe(404);
+                expect(response.headers()['cache-control'], path).toBe('no-store');
+                expect(originHeaders(path).headers['cache-control'], path).toBe('no-store');
+            };
+            try {
+                await getFeed(request);
+                await getFeed(request, feedPath('/shop2'));
+                feedFile(1);
+                feedFile(2);
+
+                setShopConfig(1, 'MONEI_AGENT_ENABLED', '0');
+                await expectGone(feedPath());
+                setShopConfig(1, 'MONEI_AGENT_ENABLED', '1');
+                await getFeed(request);
+
+                // Shop 2 has a test registration only.
+                setShopConfig(2, 'MONEI_PRODUCTION_MODE', '1');
+                await expectGone(feedPath('/shop2'));
+                setShopConfig(2, 'MONEI_PRODUCTION_MODE', '0');
+                setShopConfig(2, 'MONEI_AGENT_REGISTRATION_TEST', '');
+                await expectGone(feedPath('/shop2'));
+            } finally {
+                setEverywhere('MONEI_PRODUCTION_MODE', null);
+                seedRegistration();
+            }
+        });
+
+        test('a stale copy is served while another request rebuilds, 503 when none is left', async ({
+            request,
+        }) => {
+            // Bug caught: every request waits on a rebuild, or a copy older than 5
+            // minutes is served (Woo test_feed_returns_the_stale_copy…).
+            const first = await getFeed(request);
+            const file = feedFile(1);
+            ageFile(file, 120);
+            const stale = mtime(file);
+            const release = await holdLock('monei_agent_feed_1_test');
+            try {
+                expect(await getFeed(request)).toEqual(first);
+                expect(mtime(file), 'no rebuild while the lock is held').toBe(stale);
+
+                ageFile(file, 400);
+                const response = await request.get(unseen(feedPath()), { maxRedirects: 0 });
+                expect(response.status()).toBe(503);
+                expect(response.headers()['retry-after']).toBe('1');
+                expect(response.headers()['cache-control']).toBe('no-store');
+            } finally {
+                release();
+            }
+            await getFeed(request);
+            expect(mtime(file)).toBeGreaterThan(now() - 30);
+        });
+
+        test('a shop whose currency the quote refuses serves no rows', async ({ request }) => {
+            // Bug caught: rows priced in a currency every quote refuses (price_changed).
+            const existing = mysql(
+                "SELECT id_currency FROM ps_currency WHERE iso_code = 'JPY' AND deleted = 0;"
+            );
+            const idCurrency =
+                existing ||
+                psEval(
+                    "$c = new Currency(); $c->iso_code = 'JPY'; $c->numeric_iso_code = '392'; $c->precision = 0; $c->conversion_rate = 1; $c->active = 1;" +
+                        " foreach (Language::getIDs(false) as $l) { $c->name[$l] = 'JPY'; $c->symbol[$l] = 'JPY'; } $c->add(); echo (int) $c->id;"
+                );
+            try {
+                setEverywhere('PS_CURRENCY_DEFAULT', idCurrency);
+                expect(await getFeed(request)).toEqual([]);
+            } finally {
+                setEverywhere('PS_CURRENCY_DEFAULT', '1');
+                if (!existing) {
+                    mysql(
+                        `DELETE FROM ps_currency_shop WHERE id_currency = ${idCurrency}; DELETE FROM ps_currency_lang WHERE id_currency = ${idCurrency};` +
+                            ` DELETE FROM ps_currency WHERE id_currency = ${idCurrency};`
+                    );
+                }
             }
         });
     });

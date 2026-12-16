@@ -9,7 +9,10 @@ use PsMonei\Entity\Monei2CustomerCard;
 use PsMonei\Entity\Monei2Payment;
 use PsMonei\Repository\ConfigurationStore;
 use PsMonei\Repository\CustomerMappingStore;
+use PsMonei\Service\Agent\AgentAttemptStore;
+use PsMonei\Service\Agent\AgentFeed;
 use PsMonei\Service\Agent\AgentRegistration;
+use PsMonei\Service\Agent\PrestaShopAgentShop;
 use PsMonei\Service\LockService;
 use PsMonei\Service\Monei\ConnectService;
 use PsMonei\Service\Monei\CustomerService;
@@ -27,6 +30,8 @@ class Monei extends PaymentModule
      * card fields require; v2 has neither.
      */
     const MONEI_JS_URL = 'https://js.monei.com/v3/monei.js';
+    // Shop contract v1.2: OpenAI Business Hub accepts only a path that ends with .jsonl.gz.
+    const AGENT_FEED_FILE = 'monei-agent-feed.jsonl.gz';
 
     /**
      * Guards hookActionOrderStatusPostUpdate against re-entering itself.
@@ -167,7 +172,9 @@ class Monei extends PaymentModule
             // email, address and carrier, so express has nothing left to collect
             // and only duplicates the ordinary wallet payment options there.
             && $this->registerHook('displayProductAdditionalInfo')
-            && $this->registerHook('displayExpressCheckout');
+            && $this->registerHook('displayExpressCheckout')
+            // The agent product feed: the Dispatcher routes neither feed path.
+            && $this->registerHook('actionDispatcherBefore');
 
         // For PrestaShop 8.1+, register the actionGenerateDocumentReference hook
         // For PrestaShop 8.0.x, the Order override will be used instead
@@ -1578,7 +1585,118 @@ class Monei extends PaymentModule
         $idShop = $idShop ?: (int) Configuration::get('PS_SHOP_DEFAULT');
         $isRewritten = (bool) Configuration::get('PS_REWRITING_SETTINGS', null, null, $idShop);
 
-        return $this->context->link->getBaseLink($idShop, true) . ($isRewritten ? '' : 'index.php/') . 'monei-agent-feed.jsonl.gz';
+        return $this->context->link->getBaseLink($idShop, true) . ($isRewritten ? '' : 'index.php/') . self::AGENT_FEED_FILE;
+    }
+
+    /**
+     * Serve the agent product feed on its two paths (shop contract v1.2, Product
+     * feed). The Dispatcher routes neither path, so no controller serves it.
+     */
+    public function hookActionDispatcherBefore($params)
+    {
+        // Runs on every storefront request: the path comes first, before any read.
+        if ((int) ($params['controller_type'] ?? 0) !== Dispatcher::FC_FRONT) {
+            return;
+        }
+        $base = $this->context->shop->getBaseURI();
+        $path = explode('?', (string) ($_SERVER['REQUEST_URI'] ?? ''), 2)[0];
+        if ($path !== $base . self::AGENT_FEED_FILE && $path !== $base . 'index.php/' . self::AGENT_FEED_FILE) {
+            return;
+        }
+
+        $this->context->cookie->disallowWriting();
+        $method = Tools::strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? ''));
+
+        try {
+            $response = $this->agentFeedResponse($method);
+        } catch (Throwable $e) {
+            self::logError('[MONEI] Agent product feed failed [error=' . $e->getMessage() . ']');
+            $response = self::agentFeedRefusal(503, 'unavailable', ['Retry-After' => '60']);
+        }
+
+        // A compressed stream would gzip the gzip file again.
+        ini_set('zlib.output_compression', '0');
+        // ob_end_clean() on a buffer that cannot be removed sends a notice into the body.
+        while (ob_get_level() > 0 && (ob_get_status()['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE)) {
+            ob_end_clean();
+        }
+        if (ob_get_level() > 0) {
+            // The buffer can compress the file again or cut it at its byte count.
+            self::logError('[MONEI] Agent product feed: the output buffer "' . ob_get_status()['name'] . '" cannot be removed');
+            $response = self::agentFeedRefusal(503, 'unavailable', ['Retry-After' => '3600']);
+            unset($response['headers']['Content-Length']);
+        }
+
+        header_remove('Content-Encoding');
+        http_response_code($response['status']);
+        foreach ($response['headers'] as $name => $value) {
+            header($name . ': ' . $value);
+        }
+        if ($method !== 'HEAD') {
+            echo $response['body'];
+        }
+        exit;
+    }
+
+    /**
+     * @return array{status: int, headers: array<string, string>, body: string}
+     */
+    private function agentFeedResponse(string $method): array
+    {
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return self::agentFeedRefusal(405, 'method', ['Allow' => 'GET, HEAD']);
+        }
+
+        $registration = $this->agentRegistration((int) $this->context->shop->id_shop_group, (int) $this->context->shop->id);
+        $mode = $registration->mode();
+        if (!$registration->isRegistered($mode)) {
+            return self::agentFeedRefusal(404, 'not_found');
+        }
+
+        if ($this->context->container === null) {
+            // No controller has run yet; the module's services need the container a
+            // front controller builds.
+            $this->context->container = PrestaShop\PrestaShop\Adapter\ContainerBuilder::getContainer('front', _PS_MODE_DEV_);
+        }
+        $moneiService = self::getService('service.monei');
+        $shop = new PrestaShopAgentShop(
+            $this->context,
+            new AgentAttemptStore($this->context, [$moneiService, 'createMoneiOrderId']),
+            $moneiService,
+            new LockService()
+        );
+        $gzip = (new AgentFeed($this->context, $shop, new LockService(), $mode))->body();
+        if ($gzip === null) {
+            return self::agentFeedRefusal(503, 'unavailable', ['Retry-After' => '1']);
+        }
+
+        return [
+            'status' => 200,
+            'headers' => [
+                'Content-Type' => 'application/gzip',
+                'Content-Length' => (string) strlen($gzip),
+                'Cache-Control' => 'public, max-age=60',
+            ],
+            'body' => $gzip,
+        ];
+    }
+
+    /**
+     * @return array{status: int, headers: array<string, string>, body: string}
+     */
+    private static function agentFeedRefusal(int $status, string $error, array $headers = []): array
+    {
+        $body = (string) json_encode(['error' => $error]);
+
+        return [
+            'status' => $status,
+            'headers' => $headers + [
+                'Content-Type' => 'application/json',
+                'Content-Length' => (string) strlen($body),
+                'Cache-Control' => 'no-store',
+            ],
+            'body' => $body,
+        ];
     }
 
     /**

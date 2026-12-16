@@ -152,6 +152,26 @@ class AgentWiringTest extends TestCase
     }
 
     /**
+     * Bug: the server or a PHP buffer compresses the gzip file again, or cuts it at
+     * its byte count, and Business Hub refuses the feed (v1.2 Product feed). The
+     * dev stack has output compression off, so no spec row can catch it.
+     */
+    public function testTheFeedEndsCompressionAndEveryBufferBeforeItWritesTheBody(): void
+    {
+        $hook = $this->method('hookActionDispatcherBefore');
+
+        $this->assertBefore("ini_set('zlib.output_compression','0');", 'echo$response[\'body\'];', $hook, 'compression off before the body');
+        $this->assertBefore(
+            'while(ob_get_level()>0&&(ob_get_status()[\'flags\']&PHP_OUTPUT_HANDLER_REMOVABLE)){ob_end_clean();}',
+            'echo$response[\'body\'];',
+            $hook,
+            'every buffer ended before the body'
+        );
+        $this->assertBefore("header_remove('Content-Encoding');", 'echo$response[\'body\'];', $hook, 'no Content-Encoding');
+        $this->assertStringNotContainsString("'Content-Encoding'=>", $this->code(self::MODULE));
+    }
+
+    /**
      * Bug: uninstall deletes the keys first, so the AgentShops stay advertised with
      * no key left to disable them, or the registration rows and tables outlive the
      * module.

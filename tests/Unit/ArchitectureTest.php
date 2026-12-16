@@ -37,6 +37,7 @@ class ArchitectureTest extends TestCase
         'src/Service/Agent/AgentOrder.php',
         'src/Service/Agent/AgentShopInterface.php',
         'src/Service/Agent/AgentAttemptStoreInterface.php',
+        'src/Service/Agent/AgentFeedRow.php',
         'src/Service/Order/PaidOrderGuard.php',
     ];
 
