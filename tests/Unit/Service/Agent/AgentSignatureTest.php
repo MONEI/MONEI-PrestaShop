@@ -62,6 +62,7 @@ class AgentSignatureTest extends TestCase
             // The SDK signs over the last t; a fresh first t would pass the age check for a stale signature.
             'a fresh t in front of a stale signed one' => [$body, 't=' . self::NOW . ',' . self::header($body, self::NOW - 3600), self::SECRET],
             'the quote body on the order route' => [$quote = self::body(['type' => 'agent.quote']), self::header($quote, self::NOW), self::SECRET],
+            'a mode other than test or live' => [$sandbox = self::body(['mode' => 'sandbox']), self::header($sandbox, self::NOW), self::SECRET],
             'another agentShopId' => [$other = self::body(['agentShopId' => '00000000-0000-4000-8000-000000000002']), self::header($other, self::NOW), self::SECRET],
             'an empty stored secret' => [$body, 't=' . self::NOW . ',v1=' . self::hmac($body, self::NOW, '') . ',v2=' . self::hmac($body, self::NOW, ''), ''],
         ];

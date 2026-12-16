@@ -30,7 +30,7 @@ final class AgentSignature
             return null;
         }
 
-        // With no secret the SDK falls back to v1 with the client's empty key, which anyone can sign.
+        // An HMAC with an empty secret is one anyone can make; refuse it here, whatever the SDK version does.
         if ($secret === '' || $shopId === '' || ($data['agentShopId'] ?? null) !== $shopId) {
             return null;
         }
