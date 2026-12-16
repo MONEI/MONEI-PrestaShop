@@ -552,7 +552,8 @@ class MoneiService
 
     public function saveMoneiToken(Payment $moneiPayment, int $customerId): void
     {
-        $cardPayment = $moneiPayment->getPaymentMethod()->getCard();
+        $paymentMethod = $moneiPayment->getPaymentMethod();
+        $cardPayment = $paymentMethod ? $paymentMethod->getCard() : null;
         $paymentToken = $moneiPayment->getPaymentToken();
         if ($cardPayment && $paymentToken) {
             $monei2CustomerCard = $this->moneiCustomerCardRepository->findOneBy([
