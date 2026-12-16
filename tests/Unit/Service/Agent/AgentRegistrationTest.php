@@ -35,6 +35,8 @@ class AgentRegistrationTest extends TestCase
     private $requests = [];
     /** @var int */
     private $now = self::NOW;
+    /** @var bool */
+    private $isLockFailing = false;
 
     protected function setUp(): void
     {
@@ -84,6 +86,19 @@ class AgentRegistrationTest extends TestCase
         $this->assertFalse($this->registration->saveToggle(true));
         $this->assertFalse($this->registration->isEnabled());
         $this->assertSame([['/agent-shops/availability', ['method' => 'GET']]], $this->requests);
+    }
+
+    public function testAnAvailabilityOutageKeepsAToggleThatIsAlreadyOn(): void
+    {
+        // Bug caught: every settings save during an outage tells the merchant that
+        // agent sales could not be turned on, although they are on.
+        $this->responses = [self::response(200, true)];
+        $this->registration->saveToggle(true);
+        $this->store->globals['MONEI_AGENT_AVAILABILITY'] = (string) json_encode(['status' => 'no', 'expiresAt' => self::NOW + 3600]);
+
+        $this->assertTrue($this->registration(self::GROUP, self::STORE)->saveToggle(true));
+        $this->assertTrue($this->registration->isRegistered('test'));
+        $this->assertCount(1, $this->requests);
     }
 
     public function testOptOutDoesNotDependOnAvailabilityAndRetriesTheDisable(): void
@@ -159,6 +174,24 @@ class AgentRegistrationTest extends TestCase
         $this->assertFalse($this->registration->retry());
         $this->assertSame(['mk_test', 'mk_test_new', 'mk_live_new', 'mk_test_new', 'mk_test_new'], $this->authorizations());
         $this->assertPut(0, 'mk_test', true);
+    }
+
+    public function testAShopThatKeepsFailingDoesNotStarveTheRetryOfAnother(): void
+    {
+        // Bug caught: one shop's retry every minute takes the only slot, and another
+        // shop of the installation is never registered.
+        foreach (['MONEI_TEST_API_KEY' => 'mk_test', 'MONEI_TEST_SIGNING_SECRET' => self::SECRET] as $key => $value) {
+            $this->store->set($key, $value, self::GROUP, 3);
+        }
+        $other = $this->registration(self::GROUP, 3);
+        $this->responses = [self::response(503), self::response(503), self::response(503), self::response(200, true)];
+        $this->registration->saveToggle(true);
+        $other->saveToggle(true);
+
+        $this->assertTrue($this->registration->retry());
+        $this->assertTrue($other->retry());
+        $this->assertFalse($this->registration->retry());
+        $this->assertTrue($other->isRegistered('test'));
     }
 
     public function testAnOldEnableResponseCannotLeaveMoneiSigningWithARetiredKey(): void
@@ -275,6 +308,19 @@ class AgentRegistrationTest extends TestCase
             $this->assertSame([], $this->registration->state($mode));
             $this->assertSame('', $this->registration->signingSecret($mode));
         }
+    }
+
+    public function testADeregisterWithoutTheLockStillDropsTheLocalSecret(): void
+    {
+        // Bug caught: a lock timeout during Disconnect leaves a retired signing secret
+        // that still verifies agent calls.
+        $this->responses = [self::response(200, true)];
+        $this->registration->saveToggle(true);
+        $this->isLockFailing = true;
+
+        $this->assertFalse($this->registration->deregisterAll());
+        $this->assertSame([], $this->registration->state('test'));
+        $this->assertCount(1, $this->requests);
     }
 
     public function testReplacingAConnectedKeyDisablesWithTheOldKeyAndAsksForAReconnect(): void
@@ -501,7 +547,11 @@ class AgentRegistrationTest extends TestCase
             static function () {
                 return '/shop/path';
             },
-            static function (string $name, callable $work) {
+            function (string $name, callable $work) {
+                if ($this->isLockFailing) {
+                    throw new \RuntimeException('lock not taken: ' . $name);
+                }
+
                 return $work();
             },
             function () {

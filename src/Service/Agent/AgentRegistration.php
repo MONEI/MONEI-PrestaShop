@@ -26,7 +26,6 @@ final class AgentRegistration
     private const DISABLE_WARNING = 'MONEI_AGENT_DISABLE_WARNING';
     /** Global: the availability endpoint takes no key, so it answers the same for every shop. */
     private const AVAILABILITY = 'MONEI_AGENT_AVAILABILITY';
-    /** Global: one back-office load retries one shop. */
     private const ADMIN_RETRY = 'MONEI_AGENT_ADMIN_RETRY';
     private const AVAILABILITY_TTL = 3600;
     private const RETRY_INTERVAL = 60;
@@ -124,12 +123,13 @@ final class AgentRegistration
     /**
      * Save the toggle. Turning it on needs availability; turning it off never does.
      *
-     * @return bool False when turning it on was refused
+     * @return bool False when turning it on was refused; a toggle that is
+     *              already on stays on
      */
     public function saveToggle(bool $enabled): bool
     {
         if ($enabled && !$this->isAvailable()) {
-            return false;
+            return $this->isEnabled();
         }
         $this->setEnabled($enabled);
 
@@ -194,7 +194,7 @@ final class AgentRegistration
     /**
      * On a back-office load: retry the modes whose last call failed in a way that
      * may pass later, and register the current mode when it needs it. At most once
-     * per 60 s for the whole installation.
+     * per 60 s per shop, so a shop that keeps failing does not starve the others.
      *
      * @return bool False when this shop had nothing to retry or the 60 s wait held,
      *              so the caller may try the next shop
@@ -202,7 +202,7 @@ final class AgentRegistration
     public function retry(): bool
     {
         $now = ($this->clock)();
-        if ((int) $this->store->getGlobal(self::ADMIN_RETRY) > $now) {
+        if ((int) $this->get(self::ADMIN_RETRY) > $now) {
             return false;
         }
         $retryable = array_filter(self::MODES, function ($mode) {
@@ -212,7 +212,7 @@ final class AgentRegistration
             return false;
         }
 
-        $this->store->setGlobal(self::ADMIN_RETRY, (string) ($now + self::RETRY_INTERVAL));
+        $this->set(self::ADMIN_RETRY, (string) ($now + self::RETRY_INTERVAL));
         foreach ($retryable as $mode) {
             $this->sync($mode, $this->state($mode)['pending'] && $this->isEnabled());
         }
