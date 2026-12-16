@@ -832,9 +832,14 @@ test.describe('agent seller: quote and order routes', () => {
             // Bug caught: a quote rewrites the cart a pending payment will settle.
             const { idCart } = checkoutRow(id);
             const lines = cartLines(idCart);
-            const address = mysql(
-                `SELECT id_address_delivery, id_address_invoice FROM ps_cart WHERE id_cart = ${idCart};`
-            );
+            // The address row too: a quote that rewrote it in place would keep the ids.
+            const addressOf = () =>
+                mysql(
+                    `SELECT c.id_address_delivery, c.id_address_invoice, a.postcode, a.city FROM ps_cart c ` +
+                        `JOIN ps_address a ON a.id_address = c.id_address_delivery WHERE c.id_cart = ${idCart};`
+                );
+            const address = addressOf();
+            expect(address).toMatch(/\t35001\tLas Palmas de Gran Canaria$/);
             const quote = await answer(
                 await post(
                     request,
@@ -850,11 +855,7 @@ test.describe('agent seller: quote and order routes', () => {
             expect(quote.status).toBe(200);
             expect(quote.body.lines.map((l) => l.id)).toEqual(['7']);
             expect(cartLines(idCart)).toBe(lines);
-            expect(
-                mysql(
-                    `SELECT id_address_delivery, id_address_invoice FROM ps_cart WHERE id_cart = ${idCart};`
-                )
-            ).toBe(address);
+            expect(addressOf()).toBe(address);
         });
 
         test('Bizum off refuses a new order and still replays (test 23)', async ({ request }) => {
