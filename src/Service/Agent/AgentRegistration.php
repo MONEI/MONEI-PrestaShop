@@ -273,7 +273,10 @@ final class AgentRegistration
         return $this->state($mode)['signingSecret'] ?? $this->get(ConnectService::KEYS[$mode]['signingSecret']);
     }
 
-    private function mode(): string
+    /**
+     * The shop's current mode: 'live' or 'test'.
+     */
+    public function mode(): string
     {
         return $this->get('MONEI_PRODUCTION_MODE') === '1' ? 'live' : 'test';
     }

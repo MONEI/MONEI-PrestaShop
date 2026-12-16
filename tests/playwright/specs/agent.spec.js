@@ -420,9 +420,11 @@ const seedRegistration = () =>
             `Configuration::updateValue('MONEI_AGENT_REGISTRATION_LIVE', $v['a1'], false, 1, 1);`
     );
 
-const setDni = (isNeeded) =>
+const ES_DNI = "SELECT need_identification_number FROM ps_country WHERE iso_code = 'ES';";
+
+const setDni = (value) =>
     mysql(
-        `UPDATE ps_country SET need_identification_number = ${isNeeded ? 1 : 0} WHERE iso_code = 'ES';`
+        `UPDATE ps_country SET need_identification_number = ${Number(value)} WHERE iso_code = 'ES';`
     );
 
 /**
@@ -531,7 +533,7 @@ const createOrdinaryCart = () =>
             `$c = new Customer(); $c->firstname = 'Ordinary'; $c->lastname = 'Buyer'; $c->email = '${ORDINARY_BUYER}'; $c->is_guest = 1;` +
             `$c->passwd = Tools::hash(Tools::passwdGen()); $c->id_default_group = (int) Configuration::get('PS_GUEST_GROUP'); $c->add();` +
             `$a = new Address(); $a->id_customer = (int) $c->id; $a->alias = 'spec'; $a->id_country = (int) Country::getByIso('ES'); $a->firstname = 'Ordinary';` +
-            `$a->lastname = 'Buyer'; $a->address1 = 'Calle Mayor 1'; $a->city = 'Madrid'; $a->postcode = '28013'; $a->add();` +
+            `$a->lastname = 'Buyer'; $a->address1 = 'Calle Mayor 1'; $a->city = 'Madrid'; $a->postcode = '28013'; $a->dni = '12345678Z'; $a->add();` +
             `$cart = new Cart(); $cart->id_customer = (int) $c->id; $cart->id_address_delivery = (int) $a->id; $cart->id_address_invoice = (int) $a->id;` +
             `$cart->id_currency = (int) Configuration::get('PS_CURRENCY_DEFAULT'); $cart->id_lang = 1; $cart->id_shop = 1; $cart->id_shop_group = 1; $cart->secure_key = $c->secure_key; $cart->add();` +
             `$ctx = Context::getContext(); $ctx->cart = $cart; $ctx->customer = $c; $ctx->currency = Currency::getDefaultCurrency();` +
@@ -584,6 +586,7 @@ test.describe('agent seller: quote and order routes', () => {
     let configRows;
     let stockRows;
     let taxGroup;
+    let dniRow;
 
     test.beforeAll(() => {
         configRows = snapshotConfig(CONFIG);
@@ -591,8 +594,10 @@ test.describe('agent seller: quote and order routes', () => {
         stockRows = snapshotRows('stock_available', 'id_product IN (6, 7)');
         seedRegistration();
         setEverywhere('MONEI_PRODUCTION_MODE', null);
-        // Bizum is Spain only, and stock PrestaShop needs a DNI for a Spanish address.
-        setDni(false);
+        // Every Spanish address of this spec runs as on stock PrestaShop, which asks
+        // for a DNI, and no agent sends one.
+        dniRow = mysql(ES_DNI);
+        setDni(1);
         taxGroup = createTaxes();
         assignTaxes(taxGroup);
     });
@@ -600,7 +605,7 @@ test.describe('agent seller: quote and order routes', () => {
     test.afterAll(() => {
         restoreConfig(CONFIG, configRows);
         restoreRows('stock_available', 'id_product IN (6, 7)', stockRows);
-        setDni(true);
+        setDni(dniRow);
         assignTaxes(1);
         if (taxGroup) {
             dropTaxes(taxGroup);
@@ -848,22 +853,22 @@ test.describe('agent seller: quote and order routes', () => {
             expect(virtual.body.totals.total).toBe(900);
         });
 
-        test('a Spanish address on a shop that needs a DNI is no_shipping', async ({ request }) => {
-            // Decision: no agent supplies a DNI, and one is never invented.
-            try {
-                setDni(true);
-                const { body } = await answer(
-                    await post(
-                        request,
-                        'quote',
-                        quoteBody({ id: newCheckoutId(), address: MADRID, selected: CARRIER })
-                    )
-                );
-                expectQuoteShape(body);
-                expect(codes(body)).toEqual(['no_shipping']);
-            } finally {
-                setDni(false);
-            }
+        test('a Spanish address with no DNI is quoted with shipping', async ({ request }) => {
+            // Bug caught: a stock Spanish shop sells nothing physical to agents, because
+            // core refuses an address with no DNI and no agent sends one.
+            expect(mysql(ES_DNI)).toBe('1');
+            const { status, body } = await answer(
+                await post(
+                    request,
+                    'quote',
+                    quoteBody({ id: newCheckoutId(), address: MADRID, selected: CARRIER })
+                )
+            );
+            expect(status).toBe(200);
+            expectQuoteShape(body);
+            expect(body.messages).toEqual([]);
+            expect(body.shippingOptions.map((o) => o.id)).toContain(CARRIER);
+            expect(body.totals.shipping).toBeGreaterThan(0);
         });
     });
 
@@ -974,26 +979,19 @@ test.describe('agent seller: quote and order routes', () => {
                 'quote',
                 quoteBody({ id, lines: [{ id: '7', quantity: 3 }], address: MADRID })
             ),
-            // An order that rebuilds its cart, then refuses: the ES DNI is needed again.
+            // An order that rebuilds its cart, then refuses at the total.
+            await post(
+                page.request,
+                'order',
+                orderBody({
+                    id,
+                    lines: [{ id: '7', quantity: 3 }],
+                    address: MADRID,
+                    selected: CARRIER,
+                    expectedTotal: 1,
+                })
+            ),
         ];
-        try {
-            setDni(true);
-            responses.push(
-                await post(
-                    page.request,
-                    'order',
-                    orderBody({
-                        id,
-                        lines: [{ id: '7', quantity: 3 }],
-                        address: MADRID,
-                        selected: CARRIER,
-                        expectedTotal: 1,
-                    })
-                )
-            );
-        } finally {
-            setDni(false);
-        }
         expect(await responses[1].json()).toEqual({ error: 'total_changed' });
         for (const response of responses) {
             const cookies = response
@@ -1301,6 +1299,28 @@ test.describe('agent seller: quote and order routes', () => {
             } finally {
                 dropCartRules(rules);
             }
+        });
+
+        test('a Spanish order with no DNI is placed, with one note for staff', async ({
+            request,
+        }) => {
+            // Bug caught: the order of a DNI country carries no hint that the ID number
+            // is missing, or every retried callback adds the note again.
+            const id = newCheckoutId();
+            const args = { id, address: MADRID, selected: CARRIER };
+            const attempt = await createAttempt(request, args);
+            for (let i = 0; i < 2; i++) {
+                expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(200);
+            }
+
+            const placed = orderOfCart(attempt.idCart);
+            expect(placed.state).toBe(2);
+            expect(count(placed.note, 'The AI agent sent no ID number (DNI/NIF)')).toBe(1);
+            expect(
+                mysql(
+                    `SELECT CONCAT(c.iso_code, '|', IFNULL(a.dni, '')) FROM ps_orders o JOIN ps_address a ON a.id_address = o.id_address_delivery JOIN ps_country c ON c.id_country = a.id_country WHERE o.id_order = ${placed.idOrder};`
+                )
+            ).toBe('ES|');
         });
 
         test('a test payment still pays its order after the shop switches to live', async ({
@@ -1708,6 +1728,31 @@ test.describe('agent seller: quote and order routes', () => {
                         `SELECT COUNT(*) FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';`
                     )
                 ).toBe('1');
+            });
+
+            test('with no transaction id, the first succeeded payment row is the order payment', async ({
+                request,
+            }) => {
+                // Bug caught: with two payment rows on the order, the fallback reads any of
+                // them, so the order's own payment is reported as a duplicate charge.
+                const before = orderOfCart(idCart);
+                // Sorts before any real id, and is saved later than the paying payment.
+                const later = '0'.repeat(40);
+                mysql(
+                    `INSERT INTO ps_monei2_payment (id_payment, id_cart, id_order, amount, currency, status, date_add, date_upd)` +
+                        ` VALUES ('${later}', ${idCart}, ${order.idOrder}, ${order.total}, 'EUR', 'SUCCEEDED', NOW() + INTERVAL 1 HOUR, NOW());` +
+                        ` DELETE FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';` +
+                        ` UPDATE ps_order_payment SET transaction_id = '' WHERE order_reference = '${order.reference}';`
+                );
+                try {
+                    expect((await callback(request, paying)).status()).toBe(200);
+                    expect(orderOfCart(idCart)).toEqual(before);
+                } finally {
+                    mysql(
+                        `DELETE FROM ps_monei2_payment WHERE id_payment = '${later}';` +
+                            ` UPDATE ps_order_payment SET transaction_id = '${paying.id}' WHERE order_reference = '${order.reference}';`
+                    );
+                }
             });
 
             test('the paying payment again after a crash cleared its links: the refund finds it again', async ({

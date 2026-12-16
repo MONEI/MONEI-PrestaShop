@@ -149,9 +149,30 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
                 return;
             }
 
+            $hadOrder = $shop->findOrder($idCart) !== null;
             $shop->useOrderCart($idCart);
             Monei::getService('service.order')->createOrUpdateOrder($payment->getId(), false, $payment, $verdict);
+            if (!$hadOrder) {
+                $this->noteMissingIdNumber($idCart);
+            }
         });
+    }
+
+    /**
+     * A new agent order whose delivery country asks for an ID number the agent
+     * did not send (AgentDeliveryAddress): tell staff.
+     */
+    private function noteMissingIdNumber(int $idCart): void
+    {
+        $row = Db::getInstance()->getRow(
+            'SELECT o.`id_order`, a.`id_country`, a.`dni` FROM `' . _DB_PREFIX_ . 'orders` o'
+            . ' JOIN `' . _DB_PREFIX_ . 'address` a ON a.`id_address` = o.`id_address_delivery`'
+            . ' WHERE o.`id_cart` = ' . $idCart . ' ORDER BY o.`id_order` ASC',
+            false
+        );
+        if ($row && trim((string) $row['dni']) === '' && Address::dniRequired((int) $row['id_country'])) {
+            $this->module->addOrderNote(new Order((int) $row['id_order']), '[MONEI] The AI agent sent no ID number (DNI/NIF) for the delivery address. Ask the buyer for it if you need it.');
+        }
     }
 
     /**

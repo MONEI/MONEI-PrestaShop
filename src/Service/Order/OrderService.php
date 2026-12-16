@@ -320,8 +320,9 @@ class OrderService
 
     /**
      * The MONEI payment the order records: its order_payment transaction id, else the
-     * monei2_payment row linked to it. Null when it records none, as after a crash
-     * between setCurrentState and the transaction id write.
+     * first succeeded (or since refunded) monei2_payment row linked to it. Null when
+     * it records none, as after a crash between setCurrentState and the transaction
+     * id write.
      */
     public static function recordedPaymentId(int $idOrder, string $reference): ?string
     {
@@ -332,8 +333,10 @@ class OrderService
             false
         );
         if ($paymentId === '') {
+            // id_payment is a VARCHAR key, so date_add is the only insertion order.
             $paymentId = (string) $db->getValue(
-                'SELECT `id_payment` FROM `' . _DB_PREFIX_ . 'monei2_payment` WHERE `id_order` = ' . $idOrder,
+                'SELECT `id_payment` FROM `' . _DB_PREFIX_ . 'monei2_payment` WHERE `id_order` = ' . $idOrder
+                . ' AND `status` IN (\'SUCCEEDED\', \'REFUNDED\', \'PARTIALLY_REFUNDED\') ORDER BY `date_add` ASC, `id_payment` ASC',
                 false
             );
         }

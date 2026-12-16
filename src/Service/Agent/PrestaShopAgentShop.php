@@ -435,7 +435,7 @@ class PrestaShopAgentShop implements AgentShopInterface
      *
      * @return int the address id, 0 when the cart cannot have this address: no
      *             country (a virtual order takes the shop's), an inactive country,
-     *             a country that needs an identification number, or no state
+     *             or no state
      *
      * @throws AgentRequestException for an unknown country or state
      */
@@ -467,20 +467,17 @@ class PrestaShopAgentShop implements AgentShopInterface
                 throw new AgentRequestException('Unknown state');
             }
         }
-        // ⚠️ No agent request carries a national identification number, and one is
-        // never invented, as in express checkout.
-        if (!$country->active || $country->need_identification_number) {
-            if ($isOrder && $country->need_identification_number) {
-                \Monei::logError('[MONEI] Agent order refused for ' . $iso . ': PrestaShop requires an identification number for this country and no agent supplies one. Clear "Do you need an identification number?" for this country under International > Locations > Countries to allow agent sales there.');
-            }
-
+        if (!$country->active) {
             return 0;
         }
 
         $names = self::names($fields['firstName'], $fields['lastName'], $fallbackName);
-        $address = new \Address((int) $cart->id_address_delivery);
+        // Only where the country asks for an ID number, so other addresses keep
+        // core's actionObjectAddress* hooks.
+        $class = $country->need_identification_number ? AgentDeliveryAddress::class : \Address::class;
+        $address = new $class((int) $cart->id_address_delivery);
         if (!\Validate::isLoadedObject($address) || $address->alias !== self::ADDRESS_ALIAS || (int) $address->id_customer !== (int) $customer->id) {
-            $address = new \Address();
+            $address = new $class();
         }
         $address->id_customer = (int) $customer->id;
         $address->alias = self::ADDRESS_ALIAS;
