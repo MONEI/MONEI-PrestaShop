@@ -9,6 +9,8 @@ use PsMonei\Entity\Monei2CustomerCard;
 use PsMonei\Entity\Monei2Payment;
 use PsMonei\Repository\ConfigurationStore;
 use PsMonei\Repository\CustomerMappingStore;
+use PsMonei\Service\Agent\AgentRegistration;
+use PsMonei\Service\LockService;
 use PsMonei\Service\Monei\ConnectService;
 use PsMonei\Service\Monei\CustomerService;
 use PsMonei\Service\Monei\GdprPayload;
@@ -1324,6 +1326,43 @@ class Monei extends PaymentModule
                 }
             },
             self::connectBrokerUrl()
+        );
+    }
+
+    /**
+     * The AgentShop registration of one shop scope.
+     */
+    public function agentRegistration(int $idShopGroup, int $idShop): AgentRegistration
+    {
+        return new AgentRegistration(
+            new ConfigurationStore(),
+            $idShopGroup,
+            $idShop,
+            static function (string $path, array $args): array {
+                try {
+                    $response = (new Monei\Internal\GuzzleHttp\Client())->request($args['method'], MoneiClientFactory::apiBaseUrl() . $path, [
+                        'headers' => ($args['headers'] ?? []) + ['User-Agent' => MoneiService::getUserAgent()],
+                        'body' => $args['body'] ?? null,
+                        'timeout' => 10,
+                        'http_errors' => false,
+                        'allow_redirects' => false,
+                    ]);
+                } catch (Throwable $e) {
+                    return ['status' => 0, 'body' => []];
+                }
+                $body = json_decode((string) $response->getBody(), true);
+
+                return ['status' => $response->getStatusCode(), 'body' => is_array($body) ? $body : []];
+            },
+            static function () use ($idShop): string {
+                $shop = new Shop($idShop ?: (int) Configuration::get('PS_SHOP_DEFAULT'));
+
+                return AgentRegistration::installPrefix((string) $shop->physical_uri, (string) $shop->virtual_uri);
+            },
+            static function (string $name, callable $work) {
+                return (new LockService())->executeWithLock($name, $work);
+            },
+            'time'
         );
     }
 
