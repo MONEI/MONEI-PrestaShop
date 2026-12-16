@@ -6,14 +6,18 @@ namespace PsMonei\Service\Agent;
  * The agent checkouts and their attempts: monei2_agent_checkout and
  * monei2_agent_attempt.
  *
- * A checkout is `{checkoutId, mode, idCart, orderRef}`: idCart is the order cart,
- * null until the first agent.order binds it, and orderRef is its MONEI orderId.
- * mode is the request mode at the bind.
+ * A checkout is array{checkoutId: string, mode: string, idCart: int|null,
+ * orderRef: string|null}: idCart is the order cart, null until the first
+ * agent.order binds it, and orderRef is its MONEI orderId. mode is the request mode
+ * at the bind.
  *
- * An attempt is `{attempt, amount, currency, linesHash, state, startedAt, result}`:
- * state is creating, blocked, unknown or finished, and result is the decoded
- * stored answer (null while creating). result may hold `sent: false` (no create
- * went out) and `held: true` (its earlier success did not pay).
+ * An attempt is array{attempt: int, amount: int, currency: string, linesHash:
+ * string, state: string, startedAt: int, result: array|null}. state is creating,
+ * blocked, unknown or finished, and result is the decoded stored answer (null
+ * while creating). result may hold `sent: false` (no create went out) and
+ * `held: true` (its earlier success did not pay).
+ *
+ * ⚠️ Cast the Db strings: AgentOrder compares these values strictly.
  */
 interface AgentAttemptStoreInterface
 {

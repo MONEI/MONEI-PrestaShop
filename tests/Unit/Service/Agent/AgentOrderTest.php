@@ -686,6 +686,16 @@ class AgentOrderTest extends TestCase
         ];
     }
 
+    public function testAnEarlierAuthorizationHoldsTheOrderEvenForTheSameLines(): void
+    {
+        // Bug caught (v1.2 Earlier attempt success): an earlier authorization pays
+        // the order, and the shop ships goods whose money was never captured.
+        $first = $this->body();
+        $this->body(['attempt' => 2]);
+
+        $this->assertSame('hold', $this->orders->rememberCallback($this->payment($first, 1, 'AUTHORIZED')));
+    }
+
     public function testAReplayAnswersOrderPaidByThePaymentTheOrderRecords(): void
     {
         // Bug caught (test 25): MONEI completes a second, unpaid payment, or a manual

@@ -214,6 +214,10 @@ final class AgentOrder
 
         $attempts = $this->store->attempts($checkout['checkoutId']);
         $isLatest = max(array_column($attempts, 'attempt')) === $attempt;
+        // v1.2: an earlier AUTHORIZED payment holds the order. SALE never authorizes.
+        if (!$isLatest && $status === 'AUTHORIZED') {
+            return 'hold';
+        }
         if (!$isLatest) {
             $live = $this->shop->liveLines($checkout['idCart']);
             $liveHash = self::linesHash($live['lines'], $live['shippingMethod'], $live['shippingLabel']);
@@ -286,7 +290,7 @@ final class AgentOrder
 
         try {
             $built = $this->shop->buildPayment($idCart, $request);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return self::answer(503, ['error' => 'unavailable']);
         }
         if ($built['amount'] !== $request['expectedTotal'] || $built['currency'] !== $request['currency']) {
@@ -377,7 +381,7 @@ final class AgentOrder
 
         try {
             $payment = $this->shop->fetchPayment($paymentId);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return 'pending_processing';
         }
 
@@ -464,7 +468,7 @@ final class AgentOrder
             return self::createError($e, $orderRef);
         } catch (MoneiException $e) {
             return self::refusal('unknown', $orderRef) + ['sent' => false];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return self::refusal('unknown', $orderRef);
         }
 
