@@ -150,7 +150,7 @@ test.describe('customers: registered buyer', () => {
         // Signed in with a saved address: confirm it, then the carrier.
         const addresses = page.locator('#checkout-addresses-step');
         if (/-current/.test((await addresses.getAttribute('class')) || '')) {
-            await addresses.locator('[type="submit"]').first().click();
+            await addresses.locator('button[name="confirm-addresses"]').click();
         }
         await chooseShipping(page);
         await selectPaymentOption(page, /4414/);
