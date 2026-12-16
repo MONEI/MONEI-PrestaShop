@@ -1995,7 +1995,13 @@ test.describe('agent seller: quote and order routes', () => {
             request,
         }) => {
             // Bug caught: a URL Business Hub refuses (plain NDJSON, compressed again,
-            // a wrong length) or a feed that differs by URL.
+            // a wrong length), a feed that differs by URL, or a public GET that writes
+            // a cart, a customer or a guest for every crawler.
+            const visitorRows = () =>
+                mysql(
+                    "SELECT CONCAT((SELECT COUNT(*) FROM ps_cart), '/', (SELECT COUNT(*) FROM ps_customer), '/', (SELECT COUNT(*) FROM ps_guest));"
+                );
+            const rowsBefore = visitorRows();
             try {
                 for (const rewriting of ['1', '0']) {
                     setEverywhere('PS_REWRITING_SETTINGS', rewriting);
@@ -2031,6 +2037,7 @@ test.describe('agent seller: quote and order routes', () => {
                         expect(bodies[1], `${shopPath || 'shop 1'}: both URLs`).toBe(bodies[0]);
                     }
                 }
+                expect(visitorRows(), 'carts/customers/guests').toBe(rowsBefore);
             } finally {
                 setEverywhere('PS_REWRITING_SETTINGS', '1');
             }
@@ -2099,6 +2106,14 @@ test.describe('agent seller: quote and order routes', () => {
         test('every item_id quotes, and its quote total is the feed price', async ({ request }) => {
             // Bug caught: the feed advertises ids the shop cannot quote, or a price
             // the buyer is not charged (Woo test_plain_permalink…).
+            // ⚠️ Known gap: the quote folds a code-less cart rule into the total and the
+            // feed's catalog price cannot, so the two are equal only without one.
+            expect(
+                mysql(
+                    "SELECT COUNT(*) FROM ps_cart_rule WHERE active = 1 AND code = '' AND date_to > NOW();"
+                ),
+                'no code-less cart rule'
+            ).toBe('0');
             const rows = await getFeed(request);
             expect(rows.map((row) => row.item_id)).toEqual(
                 expect.arrayContaining(['6', '1-1', '12'])
@@ -2148,6 +2163,36 @@ test.describe('agent seller: quote and order routes', () => {
                 expect(minorOf(sale.sale_price)).toBe(Math.round(minorOf(regular.price) * 0.75));
             } finally {
                 mysql(`DELETE FROM ps_specific_price WHERE id_specific_price = ${Number(idSale)};`);
+            }
+        });
+
+        test('a price for the guest group is the feed price, as the quote charges it', async ({
+            request,
+        }) => {
+            // Bug caught: the feed prices as the visitor's group, while the quote
+            // prices as the checkout's guest, so the advertised price is not charged.
+            const idPrice = psEval(
+                `$p = new SpecificPrice(); $p->id_product = 7; $p->id_product_attribute = 0; $p->id_shop = 0; $p->id_shop_group = 0; $p->id_currency = 0;` +
+                    ` $p->id_country = 0; $p->id_group = (int) Configuration::get('PS_GUEST_GROUP'); $p->id_customer = 0; $p->id_cart = 0; $p->price = -1; $p->from_quantity = 1;` +
+                    ` $p->reduction = 0.3; $p->reduction_tax = 1; $p->reduction_type = 'percentage'; $p->from = '0000-00-00 00:00:00'; $p->to = '0000-00-00 00:00:00';` +
+                    ` $p->add(); echo (int) $p->id;`
+            );
+            try {
+                const row = (await getFeed(request)).find((r) => r.item_id === '7');
+                const quote = await answer(
+                    await post(
+                        request,
+                        'quote',
+                        quoteBody({ id: newCheckoutId(), lines: [{ id: '7', quantity: 1 }] })
+                    )
+                );
+                expect(row.sale_price).toBeDefined();
+                expect(minorOf(row.sale_price)).toBe(quote.body.totals.total);
+                expect(quote.body.totals.total).toBe(Math.round(minorOf(row.price) * 0.7));
+            } finally {
+                mysql(
+                    `DELETE FROM ps_specific_price WHERE id_specific_price = ${Number(idPrice)};`
+                );
             }
         });
 
