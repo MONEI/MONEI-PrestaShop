@@ -1754,5 +1754,57 @@ test.describe('agent seller: quote and order routes', () => {
                 }
             });
         });
+
+        test('the return of a second SUCCEEDED for a paid cart lands on the order confirmation', async ({
+            request,
+        }) => {
+            // Bug caught: a buyer who paid twice lands on the checkout error page, or the
+            // second charge gets no note. The confirmation GET fetches the payment from
+            // MONEI, so this row takes a paid order of an earlier real checkout.
+            const row = mysql(
+                `SELECT CONCAT(o.id_order, ',', o.reference, ',', op.transaction_id) FROM ps_orders o` +
+                    ` JOIN ps_order_payment op ON op.order_reference = o.reference` +
+                    ` JOIN ps_customer c ON c.id_customer = o.id_customer` +
+                    ` WHERE o.module = 'monei' AND o.current_state = 2 AND op.transaction_id <> ''` +
+                    ` AND c.email NOT LIKE '%@agent.invalid'` +
+                    ` AND o.id_customer NOT IN (SELECT id_customer FROM ps_monei2_agent_checkout) ORDER BY o.id_order DESC LIMIT 1;`
+            );
+            test.skip(!row, 'environmental: no paid MONEI order of a real checkout on this stack');
+            const [idOrder, reference, paymentId] = row.split(',');
+            const tables = [
+                ['orders', `id_order = ${idOrder}`],
+                ['order_payment', `order_reference = '${reference}'`],
+                ['order_history', `id_order = ${idOrder}`],
+                ['monei2_order_payment', `id_order = ${idOrder}`],
+                ['monei2_payment', `id_payment = '${paymentId}'`],
+                ['monei2_history', `id_payment = '${paymentId}'`],
+            ];
+            const snapshot = tables.map(([table, where]) => snapshotRows(table, where));
+            try {
+                // The order records another payment, so this one is a second charge.
+                mysql(
+                    `UPDATE ps_order_payment SET transaction_id = '${crypto.randomBytes(20).toString('hex')}' WHERE order_reference = '${reference}';` +
+                        ` DELETE FROM ps_monei2_order_payment WHERE id_order = ${idOrder};`
+                );
+                const response = await request.get(
+                    `/index.php?fc=module&module=monei&controller=confirmation&id=${paymentId}`,
+                    { maxRedirects: 0 }
+                );
+                expect(response.status()).toBe(302);
+                expect(response.headers().location).toMatch(
+                    /order-confirmation|controller=order-confirmation/
+                );
+                expect(response.headers().location).toContain(`id_order=${idOrder}`);
+                const order = mysql(
+                    `SELECT CONCAT(current_state, '|', IFNULL(note, '')) FROM ps_orders WHERE id_order = ${idOrder};`
+                );
+                expect(order).toContain(
+                    `Payment ${paymentId} succeeded on this order, which another payment already paid.`
+                );
+                expect(order.split('|')[0]).toBe('2');
+            } finally {
+                tables.forEach(([table, where], i) => restoreRows(table, where, snapshot[i]));
+            }
+        });
     });
 });
