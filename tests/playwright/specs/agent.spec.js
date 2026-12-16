@@ -1,5 +1,7 @@
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { test, expect } = require('../utils/test');
+const { containerName } = require('../utils/env');
 const { mysql, psEval, setStock } = require('../utils/ps-cli');
 const { moneiOrderIdFor, moneiPayment } = require('../utils/customers');
 
@@ -8,8 +10,11 @@ const { moneiOrderIdFor, moneiPayment } = require('../utils/customers');
  * drives them: signed POSTs to the pinned routes, no browser session.
  *
  * Orders are Bizum creates with the MONEI test phone, so every success is a real
- * PENDING payment. Rows that need a terminal payment or a callback run in later
- * tasks.
+ * PENDING payment. A callback row settles it with a v2 callback the spec signs with
+ * the shop's own test signing secret: the signed path trusts the body, so the
+ * order code runs as for a real SUCCEEDED, while MONEI still holds the payment
+ * PENDING. Rows that need a payment terminal at MONEI run in the scripted agent
+ * e2e.
  */
 
 const SECRET = 'mksec_spec_agent';
@@ -21,6 +26,8 @@ const BIZUM_PHONE = '+34500000000';
 // Every checkout this spec makes starts with it, so afterAll can find them.
 const ID_PREFIX = 'ucs_e2e0';
 const CARRIER = '2';
+const ORDINARY_BUYER = `${ID_PREFIX}ordinary@agent.invalid`;
+const VALIDATION = '/index.php?fc=module&module=monei&controller=validation';
 
 const MADRID = {
     first_name: 'Ana',
@@ -176,6 +183,160 @@ const quoteAndOrder = async (request, args) => {
 };
 
 /**
+ * Quote and order one attempt that MONEI created.
+ *
+ * @return {{idCart: number, paymentId: string, orderRef: string, total: number}}
+ */
+const createAttempt = async (request, args) => {
+    const { quote, order } = await quoteAndOrder(request, args);
+    expect(order.status).toBe(200);
+    expect(order.body.paymentId, JSON.stringify(order.body)).toBeTruthy();
+
+    return {
+        idCart: checkoutRow(args.id).idCart,
+        paymentId: order.body.paymentId,
+        orderRef: order.body.orderRef,
+        total: quote.totals.total,
+    };
+};
+
+const orderCall = async (request, args, attempt, expectedTotal) =>
+    answer(await post(request, 'order', orderBody({ ...args, attempt, expectedTotal })));
+
+let callbackSecret;
+
+/**
+ * POST a payment to the callback route, signed v2 with the shop's test signing
+ * secret, as MONEI signs it.
+ */
+const callback = (request, payment) => {
+    if (callbackSecret === undefined) {
+        callbackSecret = mysql(
+            "SELECT value FROM ps_configuration WHERE name = 'MONEI_TEST_SIGNING_SECRET' AND id_shop = 1;"
+        );
+    }
+    const raw = JSON.stringify(payment);
+    const t = now();
+    const v2 = crypto.createHmac('sha256', callbackSecret).update(`${t}.${raw}`).digest('hex');
+
+    return request.post(VALIDATION, {
+        data: raw,
+        headers: { 'Content-Type': 'application/json', 'MONEI-Signature': `t=${t},v2=${v2}` },
+        maxRedirects: 0,
+    });
+};
+
+/**
+ * The real payment as MONEI holds it, reported SUCCEEDED.
+ */
+const succeeded = (paymentId) => ({
+    ...moneiPayment(paymentId),
+    status: 'SUCCEEDED',
+    statusCode: 'E000',
+});
+
+/**
+ * A payment MONEI never made, with only the fields the callback reads.
+ */
+const madeUpPayment = ({
+    status = 'SUCCEEDED',
+    amount,
+    idCart,
+    orderId = 'SPEC00000',
+    metadata = {},
+}) => ({
+    id: crypto.randomBytes(20).toString('hex'),
+    orderId,
+    amount,
+    currency: 'EUR',
+    livemode: false,
+    status,
+    statusCode: status === 'SUCCEEDED' ? 'E000' : 'E101',
+    statusMessage: 'Agent spec',
+    createdAt: now(),
+    updatedAt: now(),
+    paymentMethod: { method: 'bizum', bizum: { phoneNumber: BIZUM_PHONE } },
+    metadata: { cart_id: idCart, ...metadata },
+});
+
+/**
+ * @return {?{idOrder: number, state: number, total: number, reference: string, note: string}} The cart's order, total in minor units
+ */
+const orderOfCart = (idCart) => {
+    const row = mysql(
+        `SELECT JSON_OBJECT('idOrder', id_order, 'state', current_state, 'total', CAST(ROUND(total_paid_tax_incl * 100) AS SIGNED), 'reference', reference, 'note', IFNULL(note, '')) FROM ps_orders WHERE id_cart = ${Number(idCart)};`
+    );
+
+    return row ? JSON.parse(row) : null;
+};
+
+const isPaid = (idOrder) =>
+    mysql(
+        `SELECT COUNT(*) FROM ps_order_history oh JOIN ps_order_state os ON os.id_order_state = oh.id_order_state WHERE oh.id_order = ${idOrder} AND os.paid = 1;`
+    ) !== '0';
+
+/**
+ * Move an order to a state as the back office does, with no mail: core's mail
+ * needs the Symfony kernel, which the CLI does not boot.
+ */
+const setOrderState = (idOrder, configName) =>
+    psEval(
+        `Context::getContext()->currency = Currency::getDefaultCurrency();` +
+            `$h = new OrderHistory(); $h->id_order = ${idOrder}; $h->changeIdOrderState((int) Configuration::get('${configName}'), ${idOrder}); $h->add();`
+    );
+
+const count = (haystack, needle) => haystack.split(needle).length - 1;
+
+const attemptResult = (id, attempt) =>
+    JSON.parse(
+        mysql(
+            `SELECT result FROM ps_monei2_agent_attempt WHERE checkout_id = '${id}' AND attempt = ${attempt};`
+        ) || 'null'
+    );
+
+const CREATE_FAILED = '{"error":"create_failed","code":"400","statusCode":"400"}';
+
+const seedAttempt = (id, attempt, { amount, linesHash, state, startedAt, result }) =>
+    mysql(
+        `INSERT INTO ps_monei2_agent_attempt VALUES ('${id}', ${attempt}, ${amount}, 'EUR', '${linesHash}', '${state}', ${startedAt}, ${result === null ? 'NULL' : `'${result}'`});`
+    );
+
+const lockName = (id) =>
+    `monei_agent_${crypto.createHash('sha256').update(id).digest('hex').slice(0, 40)}`;
+
+/**
+ * Hold a MySQL named lock from another connection until the returned release runs.
+ */
+const holdLock = async (name) => {
+    const holder = spawn(
+        'docker',
+        [
+            'exec',
+            containerName(),
+            'mysql',
+            '-h',
+            'mysql',
+            '-u',
+            'root',
+            '-pprestashop',
+            'prestashop',
+            '-e',
+            `SELECT GET_LOCK('${name}', 0), SLEEP(120);`,
+        ],
+        { stdio: 'ignore' }
+    );
+    await expect.poll(() => mysql(`SELECT IS_FREE_LOCK('${name}');`)).toBe('0');
+
+    return () => {
+        const connection = mysql(`SELECT IS_USED_LOCK('${name}');`);
+        if (connection && connection !== 'NULL') {
+            mysql(`KILL ${connection};`);
+        }
+        holder.kill();
+    };
+};
+
+/**
  * @return {{idCart: ?number, orderRef: ?string, idQuoteCart: ?number}} The checkout row; every field null when there is none
  */
 const checkoutRow = (id) =>
@@ -307,21 +468,105 @@ const dropTaxes = (group) => {
     }
 };
 
+const createCartRules = (rules) =>
+    psEval(
+        `$ids = []; foreach (${php64(rules)} as $spec) {` +
+            `$r = new CartRule(); foreach (Language::getIDs(false) as $l) { $r->name[$l] = $spec['name']; }` +
+            `$r->date_from = date('Y-m-d H:i:s', time() - 3600); $r->date_to = date('Y-m-d H:i:s', time() + 86400);` +
+            `$r->quantity = 100; $r->quantity_per_user = 100; $r->reduction_percent = $spec['percent']; $r->free_shipping = $spec['free']; $r->active = 1; $r->add(); $ids[] = (int) $r->id; }` +
+            `echo implode(',', $ids);`
+    );
+
+const dropCartRules = (ids) =>
+    mysql(
+        `DELETE FROM ps_cart_cart_rule WHERE id_cart_rule IN (${ids}); DELETE FROM ps_cart_rule_lang WHERE id_cart_rule IN (${ids});` +
+            ` DELETE FROM ps_cart_rule WHERE id_cart_rule IN (${ids});`
+    );
+
+const TEN_PERCENT = { name: 'Agent spec 10%', percent: 10, free: 0 };
+const FREE_SHIPPING = { name: 'Agent spec free shipping', percent: 0, free: 1 };
+
+/**
+ * Rows of a table, to put back exactly as they were.
+ */
+const snapshotRows = (table, where) =>
+    JSON.parse(
+        psEval(
+            `echo json_encode(Db::getInstance()->executeS("SELECT * FROM "._DB_PREFIX_."${table} WHERE ${where}", true, false));`
+        )
+    );
+
+const restoreRows = (table, where, rows) =>
+    psEval(
+        `$db = Db::getInstance(); $db->execute("DELETE FROM "._DB_PREFIX_."${table} WHERE ${where}");` +
+            `foreach (${php64(rows)} as $r) { $db->execute('INSERT INTO '._DB_PREFIX_.'${table} (\`' . implode('\`, \`', array_keys($r)) . '\`) VALUES (' .` +
+            ` implode(', ', array_map(function ($v) { return $v === null ? 'NULL' : "'" . pSQL($v, true) . "'"; }, $r)) . ')'); }`
+    );
+
+/**
+ * Remove orders and every row validateOrder and the callback wrote for them.
+ */
+const dropOrders = (ids) =>
+    mysql(
+        `DELETE FROM ps_order_detail_tax WHERE id_order_detail IN (SELECT id_order_detail FROM ps_order_detail WHERE id_order IN (${ids}));` +
+            ` DELETE FROM ps_order_invoice_tax WHERE id_order_invoice IN (SELECT id_order_invoice FROM ps_order_invoice WHERE id_order IN (${ids}));` +
+            ` DELETE FROM ps_order_payment WHERE order_reference IN (SELECT reference FROM ps_orders WHERE id_order IN (${ids}));` +
+            ` DELETE FROM ps_order_detail WHERE id_order IN (${ids}); DELETE FROM ps_order_history WHERE id_order IN (${ids});` +
+            ` DELETE FROM ps_order_carrier WHERE id_order IN (${ids}); DELETE FROM ps_order_cart_rule WHERE id_order IN (${ids});` +
+            ` DELETE FROM ps_order_invoice_payment WHERE id_order IN (${ids}); DELETE FROM ps_order_invoice WHERE id_order IN (${ids});` +
+            ` DELETE FROM ps_stock_mvt WHERE id_order IN (${ids}); DELETE FROM ps_monei2_order_payment WHERE id_order IN (${ids});` +
+            ` DELETE FROM ps_orders WHERE id_order IN (${ids});`
+    );
+
+/**
+ * A cart of ordinary checkout, product 6 to Madrid with the spec carrier.
+ *
+ * @return {number[]} [idCart, total in minor units]
+ */
+const createOrdinaryCart = () =>
+    psEval(
+        // Cart rules read core services from the Symfony container, which the CLI does not boot.
+        `require_once _PS_ROOT_DIR_ . '/app/FrontKernel.php'; $kernel = new FrontKernel('prod', false); $kernel->boot();` +
+            `Context::getContext()->container = $kernel->getContainer();` +
+            `$c = new Customer(); $c->firstname = 'Ordinary'; $c->lastname = 'Buyer'; $c->email = '${ORDINARY_BUYER}'; $c->is_guest = 1;` +
+            `$c->passwd = Tools::hash(Tools::passwdGen()); $c->id_default_group = (int) Configuration::get('PS_GUEST_GROUP'); $c->add();` +
+            `$a = new Address(); $a->id_customer = (int) $c->id; $a->alias = 'spec'; $a->id_country = (int) Country::getByIso('ES'); $a->firstname = 'Ordinary';` +
+            `$a->lastname = 'Buyer'; $a->address1 = 'Calle Mayor 1'; $a->city = 'Madrid'; $a->postcode = '28013'; $a->add();` +
+            `$cart = new Cart(); $cart->id_customer = (int) $c->id; $cart->id_address_delivery = (int) $a->id; $cart->id_address_invoice = (int) $a->id;` +
+            `$cart->id_currency = (int) Configuration::get('PS_CURRENCY_DEFAULT'); $cart->id_lang = 1; $cart->id_shop = 1; $cart->id_shop_group = 1; $cart->secure_key = $c->secure_key; $cart->add();` +
+            `$ctx = Context::getContext(); $ctx->cart = $cart; $ctx->customer = $c; $ctx->currency = Currency::getDefaultCurrency();` +
+            `$cart->updateQty(1, 6); CartRule::autoAddToCart($ctx);` +
+            `$cart->setDeliveryOption([(int) $a->id => '${CARRIER},']); $cart->update(); Cart::resetStaticCache();` +
+            `echo $cart->id, ',', (int) round($cart->getOrderTotal(true, Cart::BOTH) * 100);`
+    )
+        .split(',')
+        .map(Number);
+
 /**
  * Remove every checkout this spec made, with its guest, carts and addresses.
  */
 const dropCheckouts = () => {
     const where = `checkout_id LIKE '${ID_PREFIX}%' OR checkout_id LIKE 'ucs_aaaa%' OR checkout_id LIKE 'ucs_AAAA%'`;
+    // The agent guests, and the ordinary buyer of the test 16 row.
     const customers = mysql(
-        `SELECT GROUP_CONCAT(id_customer) FROM ps_monei2_agent_checkout WHERE ${where};`
+        `SELECT GROUP_CONCAT(id_customer) FROM ps_customer WHERE id_customer IN (SELECT id_customer FROM ps_monei2_agent_checkout WHERE ${where})` +
+            ` OR email = '${ORDINARY_BUYER}';`
     );
     if (customers && customers !== 'NULL') {
         const carts = mysql(
             `SELECT GROUP_CONCAT(id_cart) FROM ps_cart WHERE id_customer IN (${customers});`
         );
         if (carts && carts !== 'NULL') {
+            const orders = mysql(
+                `SELECT GROUP_CONCAT(id_order) FROM ps_orders WHERE id_cart IN (${carts});`
+            );
+            if (orders && orders !== 'NULL') {
+                dropOrders(orders);
+            }
             mysql(
-                `DELETE FROM ps_cart_product WHERE id_cart IN (${carts}); DELETE FROM ps_cart_cart_rule WHERE id_cart IN (${carts});` +
+                `DELETE FROM ps_monei2_order_payment WHERE id_payment IN (SELECT id_payment FROM ps_monei2_payment WHERE id_cart IN (${carts}));` +
+                    ` DELETE FROM ps_monei2_history WHERE id_payment IN (SELECT id_payment FROM ps_monei2_payment WHERE id_cart IN (${carts}));` +
+                    ` DELETE FROM ps_cart_product WHERE id_cart IN (${carts}); DELETE FROM ps_cart_cart_rule WHERE id_cart IN (${carts});` +
                     ` DELETE FROM ps_monei2_payment WHERE id_cart IN (${carts}); DELETE FROM ps_cart WHERE id_cart IN (${carts});`
             );
         }
@@ -337,10 +582,13 @@ const dropCheckouts = () => {
 
 test.describe('agent seller: quote and order routes', () => {
     let configRows;
+    let stockRows;
     let taxGroup;
 
     test.beforeAll(() => {
         configRows = snapshotConfig(CONFIG);
+        // The callback rows place real orders, which take stock.
+        stockRows = snapshotRows('stock_available', 'id_product IN (6, 7)');
         seedRegistration();
         setEverywhere('MONEI_PRODUCTION_MODE', null);
         // Bizum is Spain only, and stock PrestaShop needs a DNI for a Spanish address.
@@ -351,6 +599,7 @@ test.describe('agent seller: quote and order routes', () => {
 
     test.afterAll(() => {
         restoreConfig(CONFIG, configRows);
+        restoreRows('stock_available', 'id_product IN (6, 7)', stockRows);
         setDni(true);
         assignTaxes(1);
         if (taxGroup) {
@@ -646,13 +895,7 @@ test.describe('agent seller: quote and order routes', () => {
 
     test('automatic cart rules: quote total = payment amount', async ({ request }) => {
         // Bug caught: the quote misses a discount or free shipping the create charges.
-        const rules = psEval(
-            `$ids = []; foreach ([['Agent spec 10%', 10, 0], ['Agent spec free shipping', 0, 1]] as [$name, $percent, $free]) {` +
-                `$r = new CartRule(); foreach (Language::getIDs(false) as $l) { $r->name[$l] = $name; }` +
-                `$r->date_from = date('Y-m-d H:i:s', time() - 3600); $r->date_to = date('Y-m-d H:i:s', time() + 86400);` +
-                `$r->quantity = 100; $r->quantity_per_user = 100; $r->reduction_percent = $percent; $r->free_shipping = $free; $r->active = 1; $r->add(); $ids[] = (int) $r->id; }` +
-                `echo implode(',', $ids);`
-        );
+        const rules = createCartRules([TEN_PERCENT, FREE_SHIPPING]);
         try {
             const id = newCheckoutId();
             const args = {
@@ -670,10 +913,7 @@ test.describe('agent seller: quote and order routes', () => {
             expect(order.body.amount).toBe(2592);
             expect(attemptRows(id)).toMatch(/^1\t2592\tEUR\t/);
         } finally {
-            mysql(
-                `DELETE FROM ps_cart_cart_rule WHERE id_cart_rule IN (${rules}); DELETE FROM ps_cart_rule_lang WHERE id_cart_rule IN (${rules});` +
-                    ` DELETE FROM ps_cart_rule WHERE id_cart_rule IN (${rules});`
-            );
+            dropCartRules(rules);
         }
     });
 
@@ -1026,6 +1266,493 @@ test.describe('agent seller: quote and order routes', () => {
                     `SELECT COUNT(*) FROM ps_monei2_agent_checkout WHERE checkout_id IN ('${lower}', '${upper}');`
                 )
             ).toBe('2');
+        });
+    });
+
+    test.describe('agent callbacks (Task 7)', () => {
+        test('a signed SUCCEEDED pays the order at the quoted total: cart rules, Canarias tax (test 13)', async ({
+            request,
+        }) => {
+            // Bug caught: the callback prices the cart under the request's Context, not
+            // the checkout's guest and address, so a paid agent order is made failed.
+            const rules = createCartRules([TEN_PERCENT, FREE_SHIPPING]);
+            try {
+                const id = newCheckoutId();
+                const args = {
+                    id,
+                    lines: [{ id: '6', quantity: 2 }],
+                    address: CANARIAS,
+                    selected: CARRIER,
+                };
+                const attempt = await createAttempt(request, args);
+                // 23.80 less 10 % = 21.42, + 7 % = 22.92; shipping free.
+                expect(attempt.total).toBe(2292);
+                expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(200);
+
+                const placed = orderOfCart(attempt.idCart);
+                expect(placed).toMatchObject({ state: 2, total: 2292 });
+                expect(isPaid(placed.idOrder)).toBe(true);
+                const replay = await orderCall(request, args, 1, attempt.total);
+                expect(replay.body).toMatchObject({
+                    paymentId: attempt.paymentId,
+                    orderPaid: true,
+                });
+                expect(replay.body.orderUrl).toContain('guest-tracking');
+            } finally {
+                dropCartRules(rules);
+            }
+        });
+
+        test('a test payment still pays its order after the shop switches to live', async ({
+            request,
+        }) => {
+            // Bug caught: a payment in flight across a mode switch is refused, so a paid
+            // checkout never gets its order.
+            const args = { id: newCheckoutId(), address: MADRID, selected: CARRIER };
+            const attempt = await createAttempt(request, args);
+            try {
+                setEverywhere('MONEI_PRODUCTION_MODE', '1');
+                expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(200);
+            } finally {
+                setEverywhere('MONEI_PRODUCTION_MODE', null);
+            }
+            expect(orderOfCart(attempt.idCart)).toMatchObject({ state: 2, total: attempt.total });
+        });
+
+        test('the selected carrier removed, an equally priced one left: total_changed, no create', async ({
+            request,
+        }) => {
+            // Bug caught: core silently picks the other carrier at the same total, and
+            // the buyer pays for a delivery they did not choose.
+            const carriers = snapshotRows('carrier', 'id_carrier IN (2, 4)');
+            const delivery = snapshotRows('delivery', 'id_carrier = 4');
+            const taxes = snapshotRows('carrier_tax_rules_group_shop', 'id_carrier = 4');
+            try {
+                mysql(
+                    `UPDATE ps_carrier SET active = 1 WHERE id_carrier = 4; UPDATE ps_delivery SET price = 5 WHERE id_carrier = 4;` +
+                        ` UPDATE ps_carrier_tax_rules_group_shop SET id_tax_rules_group = ${taxGroup} WHERE id_carrier = 4;`
+                );
+                const args = { id: newCheckoutId(), address: MADRID, selected: CARRIER };
+                const quote = await answer(await post(request, 'quote', quoteBody(args)));
+                const amounts = Object.fromEntries(
+                    quote.body.shippingOptions.map((o) => [o.id, o.amount])
+                );
+                expect(amounts).toMatchObject({ 2: 700, 4: 700 });
+
+                mysql('UPDATE ps_carrier SET active = 0 WHERE id_carrier = 2;');
+                const order = await post(
+                    request,
+                    'order',
+                    orderBody({ ...args, expectedTotal: quote.body.totals.total })
+                );
+                expect(await order.text()).toBe('{"error":"total_changed"}');
+                expect(attemptRows(args.id)).toBe('');
+            } finally {
+                restoreRows('carrier', 'id_carrier IN (2, 4)', carriers);
+                restoreRows('delivery', 'id_carrier = 4', delivery);
+                restoreRows('carrier_tax_rules_group_shop', 'id_carrier = 4', taxes);
+            }
+        });
+
+        test.describe.serial('a repriced order (tests 16, 25, 22)', () => {
+            const args = { id: newCheckoutId(), address: MADRID, selected: CARRIER };
+            let rules;
+            let attempt;
+
+            test.afterAll(() => {
+                if (rules) {
+                    dropCartRules(rules);
+                }
+            });
+
+            test('the checkout lock held elsewhere: the callback answers 503 and changes nothing', async ({
+                request,
+            }) => {
+                // Bug caught: an agent callback settles outside its checkout lock, so a
+                // late failure reads the order as unpaid while another success pays it.
+                rules = createCartRules([TEN_PERCENT]);
+                attempt = await createAttempt(request, args);
+                // 11.90 less 10 % = 10.71, + 21 % = 12.96; shipping 7.00 + 21 % = 8.47.
+                expect(attempt.total).toBe(2143);
+                const before = attemptRows(args.id);
+
+                const release = await holdLock(lockName(args.id));
+                try {
+                    expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(
+                        503
+                    );
+                } finally {
+                    release();
+                }
+                expect(orderOfCart(attempt.idCart)).toBeNull();
+                expect(attemptRows(args.id)).toBe(before);
+            });
+
+            test('a SUCCEEDED that names no attempt of the checkout makes no order', async ({
+                request,
+            }) => {
+                // Bug caught: a payment the checkout never reserved pays its cart.
+                const payment = succeeded(attempt.paymentId);
+                payment.metadata = { ...payment.metadata, attempt: 9 };
+                expect((await callback(request, payment)).status()).toBe(200);
+                expect(orderOfCart(attempt.idCart)).toBeNull();
+            });
+
+            test('a promotion that expires before the callback holds the order (test 16)', async ({
+                request,
+            }) => {
+                // Bug caught: a repriced order appears paid, or ordinary checkout loses
+                // its amount check.
+                const [ordinaryCart, ordinaryTotal] = createOrdinaryCart();
+                expect(ordinaryTotal).toBe(2143);
+
+                mysql(
+                    `UPDATE ps_cart_rule SET date_to = NOW() - INTERVAL 1 MINUTE WHERE id_cart_rule IN (${rules});`
+                );
+                expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(200);
+
+                const held = orderOfCart(attempt.idCart);
+                expect([held.state, isPaid(held.idOrder)]).toEqual([8, false]);
+                expect(held.note).toContain(
+                    `Payment ${attempt.paymentId} (2143 EUR) does not match`
+                );
+                const replay = await orderCall(request, args, 1, attempt.total);
+                expect(replay.body).toMatchObject({
+                    paymentId: attempt.paymentId,
+                    orderPaid: false,
+                });
+                expect(await orderCall(request, args, 2, attempt.total)).toEqual({
+                    status: 200,
+                    body: { error: 'pending_processing', orderRef: attempt.orderRef },
+                });
+
+                // PrestaShop keeps an expired rule on an ordinary cart until validateOrder,
+                // after its own total check, so only a payment that differs is refused there.
+                const ordinary = madeUpPayment({
+                    amount: ordinaryTotal + 100,
+                    idCart: ordinaryCart,
+                });
+                expect((await callback(request, ordinary)).status()).toBe(200);
+                const failed = orderOfCart(ordinaryCart);
+                expect([failed.state, isPaid(failed.idOrder)]).toEqual([8, false]);
+                expect(failed.note).toContain(`Payment ${ordinary.id} (2243 EUR) does not match`);
+            });
+
+            test('the merchant marks the held order paid: the replay answers orderPaid true (test 25)', async ({
+                request,
+            }) => {
+                // Bug caught: false unpaid_order alarms after a manual payment.
+                setOrderState(orderOfCart(attempt.idCart).idOrder, 'PS_OS_PAYMENT');
+                const replay = await orderCall(request, args, 1, attempt.total);
+                expect(replay.body).toMatchObject({
+                    paymentId: attempt.paymentId,
+                    orderPaid: true,
+                });
+            });
+
+            test('the paid order cancelled by the merchant: a new attempt answers already_paid (test 22)', async ({
+                request,
+            }) => {
+                // Bug caught: a new payment starts on an order the buyer already paid.
+                setOrderState(orderOfCart(attempt.idCart).idOrder, 'PS_OS_CANCELED');
+                expect(await orderCall(request, args, 2, attempt.total)).toEqual({
+                    status: 200,
+                    body: { error: 'already_paid', orderRef: attempt.orderRef },
+                });
+            });
+        });
+
+        test.describe.serial('an earlier attempt that succeeds (tests 24, 22)', () => {
+            const args = { id: newCheckoutId(), address: MADRID, selected: CARRIER };
+            let second;
+            let early;
+
+            test('a mismatched earlier success is held with no order, and holds the checkout (test 24)', async ({
+                request,
+            }) => {
+                // Bug caught: the shop ships goods the buyer did not pay for, or a third
+                // payment starts while a held one holds the buyer's money.
+                const bind = await orderCall(request, args, 1, 1);
+                expect(bind.body).toEqual({ error: 'total_changed' });
+                const { idCart, orderRef } = checkoutRow(args.id);
+                seedAttempt(args.id, 1, {
+                    amount: 1234,
+                    linesHash: '0'.repeat(64),
+                    state: 'finished',
+                    startedAt: now() - 60,
+                    result: CREATE_FAILED,
+                });
+                second = await createAttempt(request, { ...args, attempt: 2 });
+
+                early = madeUpPayment({
+                    amount: 1234,
+                    idCart,
+                    orderId: orderRef,
+                    metadata: { agentCheckoutId: args.id, attempt: 1 },
+                });
+                for (let i = 0; i < 2; i++) {
+                    expect((await callback(request, early)).status()).toBe(200);
+                }
+                expect(orderOfCart(idCart)).toBeNull();
+                expect(
+                    mysql(
+                        `SELECT IFNULL(id_order, 0), status FROM ps_monei2_payment WHERE id_payment = '${early.id}';`
+                    )
+                ).toBe('0\tSUCCEEDED');
+                expect(attemptResult(args.id, 1)).toMatchObject({
+                    paymentId: early.id,
+                    held: true,
+                });
+                expect(
+                    mysql(
+                        `SELECT COUNT(*) FROM ps_log WHERE message LIKE '%Agent payment held%payment_id=${early.id}%';`
+                    )
+                ).toBe('1');
+                const replay = await post(
+                    request,
+                    'order',
+                    orderBody({ ...args, expectedTotal: 1 })
+                );
+                expect(await replay.text()).toBe(
+                    `{"paymentId":"${early.id}","amount":1234,"currency":"EUR","orderRef":"${orderRef}","orderPaid":false}`
+                );
+
+                // The hold is sticky: attempt 2's own success does not pay either.
+                for (let i = 0; i < 2; i++) {
+                    expect((await callback(request, succeeded(second.paymentId))).status()).toBe(
+                        200
+                    );
+                }
+                const held = orderOfCart(idCart);
+                expect([held.state, isPaid(held.idOrder)]).toEqual([8, false]);
+                expect(
+                    count(
+                        held.note,
+                        `Payment ${second.paymentId} succeeded while this agent checkout is held for review`
+                    )
+                ).toBe(1);
+                expect(await orderCall(request, args, 3, second.total)).toEqual({
+                    status: 200,
+                    body: { error: 'pending_processing', orderRef },
+                });
+            });
+
+            test('the held order cancelled: a new attempt gets order_cancelled, a late success a refund note (test 22)', async ({
+                request,
+            }) => {
+                // Bug caught: a new payment on an order the merchant cancelled, or a late
+                // payment reopens it, or the buyer's money is kept with no note.
+                const { idCart } = checkoutRow(args.id);
+                const held = orderOfCart(idCart);
+                setOrderState(held.idOrder, 'PS_OS_CANCELED');
+                // A refund cannot run on the test stack: the attempts are set to refused creates.
+                mysql(
+                    `UPDATE ps_monei2_agent_attempt SET result = '${CREATE_FAILED}' WHERE checkout_id = '${args.id}';`
+                );
+                const next = await post(
+                    request,
+                    'order',
+                    orderBody({ ...args, attempt: 3, expectedTotal: second.total })
+                );
+                expect(await next.text()).toBe(
+                    '{"error":"create_failed","code":"order_cancelled","statusCode":"order_cancelled"}'
+                );
+
+                const payments = () =>
+                    mysql(
+                        `SELECT id_order_payment, transaction_id, amount FROM ps_order_payment WHERE order_reference = '${held.reference}' ORDER BY 1;`
+                    );
+                const before = payments();
+                mysql(
+                    `UPDATE ps_monei2_agent_attempt SET amount = ${held.total} WHERE checkout_id = '${args.id}' AND attempt = 1;`
+                );
+                const late = madeUpPayment({
+                    amount: held.total,
+                    idCart,
+                    orderId: early.orderId,
+                    metadata: { agentCheckoutId: args.id, attempt: 1 },
+                });
+                for (let i = 0; i < 2; i++) {
+                    expect((await callback(request, late)).status()).toBe(200);
+                }
+                const after = orderOfCart(idCart);
+                expect(after.state).toBe(6);
+                expect(
+                    count(after.note, `Payment ${late.id} succeeded after this order was cancelled`)
+                ).toBe(1);
+                expect(payments()).toBe(before);
+            });
+        });
+
+        test('an earlier success pays only when amount, lines and carrier match (test 24)', async ({
+            request,
+        }) => {
+            // Bug caught: a fingerprint that never matches holds every earlier success, or
+            // one that ignores the carrier pays an order for a delivery the buyer did not
+            // choose.
+            const hashOf = (carrier, name) =>
+                psEval(
+                    `Module::getInstanceByName('monei'); echo PsMonei\\Service\\Agent\\AgentOrder::linesHash([['id' => '6-0', 'quantity' => 1]], '${carrier}', '${name}');`
+                );
+            for (const [hash, isPaidExpected] of [
+                [hashOf(CARRIER, 'My carrier'), true],
+                [hashOf('1', 'Click and collect'), false],
+            ]) {
+                const args = { id: newCheckoutId(), address: MADRID, selected: CARRIER };
+                const second = await createAttempt(request, { ...args, attempt: 2 });
+                if (isPaidExpected) {
+                    expect(
+                        mysql(
+                            `SELECT lines_hash FROM ps_monei2_agent_attempt WHERE checkout_id = '${args.id}' AND attempt = 2;`
+                        )
+                    ).toBe(hash);
+                }
+                // Closed by time, so attempt 2 could start.
+                seedAttempt(args.id, 1, {
+                    amount: second.total,
+                    linesHash: hash,
+                    state: 'unknown',
+                    startedAt: now() - 601,
+                    result: null,
+                });
+                const early = madeUpPayment({
+                    amount: second.total,
+                    idCart: second.idCart,
+                    orderId: second.orderRef,
+                    metadata: { agentCheckoutId: args.id, attempt: 1 },
+                });
+                expect((await callback(request, early)).status()).toBe(200);
+
+                const replay = await orderCall(request, args, 1, second.total);
+                expect(replay.body).toMatchObject({
+                    paymentId: early.id,
+                    orderPaid: isPaidExpected,
+                });
+                const placed = orderOfCart(second.idCart);
+                if (isPaidExpected) {
+                    expect([placed.state, isPaid(placed.idOrder)]).toEqual([2, true]);
+                } else {
+                    expect(placed).toBeNull();
+                    expect(attemptResult(args.id, 1)).toMatchObject({ held: true });
+                }
+            }
+        });
+
+        test.describe.serial('a paid order of ordinary checkout', () => {
+            let idCart;
+            let order;
+            let paying;
+
+            const paymentRows = (paymentId) =>
+                mysql(`SELECT COUNT(*) FROM ps_monei2_payment WHERE id_payment = '${paymentId}';`);
+            const transactionIds = () =>
+                mysql(
+                    `SELECT GROUP_CONCAT(transaction_id) FROM ps_order_payment WHERE order_reference = '${order.reference}';`
+                );
+
+            test.beforeAll(async ({ request }) => {
+                let total;
+                [idCart, total] = createOrdinaryCart();
+                paying = madeUpPayment({ amount: total, idCart });
+                expect((await callback(request, paying)).status()).toBe(200);
+                order = orderOfCart(idCart);
+                expect([order.state, isPaid(order.idOrder)]).toEqual([2, true]);
+            });
+
+            test('a late FAILED or CANCELED of another payment changes nothing', async ({
+                request,
+            }) => {
+                // Bug caught: the failed payment is linked to the paid order, so a back
+                // office refund targets it instead of the payment that paid.
+                for (const status of ['FAILED', 'CANCELED']) {
+                    const late = madeUpPayment({ status, amount: order.total, idCart });
+                    expect((await callback(request, late)).status()).toBe(200);
+                    expect(paymentRows(late.id)).toBe('0');
+                }
+                expect(orderOfCart(idCart)).toEqual(order);
+                expect(transactionIds()).toBe(paying.id);
+            });
+
+            test('a second SUCCEEDED gets one refund note, also when MONEI retries it', async ({
+                request,
+            }) => {
+                // Bug caught: a duplicate charge goes unnoticed, or every retry adds a note.
+                const duplicate = madeUpPayment({ amount: order.total, idCart });
+                for (let i = 0; i < 2; i++) {
+                    expect((await callback(request, duplicate)).status()).toBe(200);
+                }
+                const after = orderOfCart(idCart);
+                expect(after.state).toBe(2);
+                expect(
+                    count(
+                        after.note,
+                        `Payment ${duplicate.id} succeeded on this order, which another payment already paid.`
+                    )
+                ).toBe(1);
+                expect(paymentRows(duplicate.id)).toBe('0');
+                expect(transactionIds()).toBe(paying.id);
+            });
+
+            test('the paying payment again, with its marker lost, adds no note', async ({
+                request,
+            }) => {
+                // Bug caught: the order's own payment is reported as a duplicate charge.
+                const before = orderOfCart(idCart);
+                mysql(
+                    `DELETE FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';`
+                );
+                expect((await callback(request, paying)).status()).toBe(200);
+                expect(orderOfCart(idCart)).toEqual(before);
+                expect(
+                    mysql(
+                        `SELECT COUNT(*) FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';`
+                    )
+                ).toBe('1');
+            });
+
+            test('the paying payment again after a crash cleared its links: the refund finds it again', async ({
+                request,
+            }) => {
+                // Bug caught: a crash between setCurrentState and the transaction id write
+                // makes the paying payment's retry look like a duplicate charge.
+                const before = orderOfCart(idCart);
+                mysql(
+                    `DELETE FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder};` +
+                        ` UPDATE ps_monei2_payment SET id_order = 0 WHERE id_payment = '${paying.id}';` +
+                        ` UPDATE ps_order_payment SET transaction_id = '' WHERE order_reference = '${order.reference}';`
+                );
+                expect((await callback(request, paying)).status()).toBe(200);
+                expect(orderOfCart(idCart)).toEqual(before);
+                expect(
+                    mysql(
+                        `SELECT id_order FROM ps_monei2_payment WHERE id_payment = '${paying.id}';`
+                    )
+                ).toBe(String(order.idOrder));
+            });
+
+            test('a SUCCEEDED for a cart another module paid is refused with no note', async ({
+                request,
+            }) => {
+                // Bug caught: the guard notes or marks an order MONEI did not take.
+                const before = orderOfCart(idCart);
+                mysql(
+                    `UPDATE ps_orders SET module = 'ps_wirepayment' WHERE id_order = ${order.idOrder};`
+                );
+                try {
+                    const other = madeUpPayment({ amount: order.total, idCart });
+                    expect((await callback(request, other)).status()).toBe(400);
+                    expect(orderOfCart(idCart)).toEqual(before);
+                    expect(
+                        mysql(
+                            `SELECT COUNT(*) FROM ps_monei2_order_payment WHERE id_payment = '${other.id}';`
+                        )
+                    ).toBe('0');
+                } finally {
+                    mysql(
+                        `UPDATE ps_orders SET module = 'monei' WHERE id_order = ${order.idOrder};`
+                    );
+                }
+            });
         });
     });
 });

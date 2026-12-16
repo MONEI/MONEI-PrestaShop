@@ -12,6 +12,7 @@ use PsMonei\Service\Express\ExpressAddressNormalizer;
 use PsMonei\Service\Express\ExpressOrderBuilder;
 use PsMonei\Service\LockService;
 use PsMonei\Service\Monei\MoneiService;
+use PsMonei\Service\Order\OrderService;
 
 /**
  * The shop ports of AgentOrder on PrestaShop core: carts, core pricing, the MONEI
@@ -130,8 +131,7 @@ class PrestaShopAgentShop implements AgentShopInterface
 
     public function findOrder(int $idCart): ?array
     {
-        $db = \Db::getInstance();
-        $order = $db->getRow(
+        $order = \Db::getInstance()->getRow(
             'SELECT `id_order`, `reference`, `current_state`, `id_customer` FROM `' . _DB_PREFIX_ . 'orders` WHERE `id_cart` = ' . (int) $idCart . ' ORDER BY `id_order` ASC',
             false
         );
@@ -139,32 +139,14 @@ class PrestaShopAgentShop implements AgentShopInterface
             return null;
         }
         $idOrder = (int) $order['id_order'];
-
-        // Not Order::hasBeenPaid(): its history cache can predate the lock.
-        $isPaid = (int) $db->getValue(
-            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'order_history` oh INNER JOIN `' . _DB_PREFIX_ . 'order_state` os'
-            . ' ON os.`id_order_state` = oh.`id_order_state` WHERE oh.`id_order` = ' . $idOrder . ' AND os.`paid` = 1',
-            false
-        ) > 0;
-
-        $paymentId = (string) $db->getValue(
-            'SELECT `transaction_id` FROM `' . _DB_PREFIX_ . 'order_payment` WHERE `order_reference` = \'' . pSQL($order['reference'])
-            . '\' AND `transaction_id` <> \'\' ORDER BY `id_order_payment` ASC',
-            false
-        );
-        if ($paymentId === '') {
-            $paymentId = (string) $db->getValue(
-                'SELECT `id_payment` FROM `' . _DB_PREFIX_ . 'monei2_payment` WHERE `id_order` = ' . $idOrder,
-                false
-            );
-        }
+        $paymentId = OrderService::recordedPaymentId($idOrder, (string) $order['reference']);
 
         $customer = new \Customer((int) $order['id_customer']);
 
         return [
-            'isPaid' => $isPaid,
+            'isPaid' => OrderService::isOrderPaid($idOrder),
             'isCancelled' => (int) $order['current_state'] === (int) \Configuration::get('PS_OS_CANCELED'),
-            'paymentId' => $paymentId === '' ? null : $paymentId,
+            'paymentId' => $paymentId,
             'url' => $this->context->link->getPageLink('guest-tracking', true, null, [
                 'order_reference' => $order['reference'],
                 'email' => $customer->email,
@@ -214,6 +196,23 @@ class PrestaShopAgentShop implements AgentShopInterface
             'amount' => (int) $amount,
             'currency' => (string) (new \Currency($idCurrency))->iso_code,
         ];
+    }
+
+    /**
+     * Price the order cart in the callback as the quote and the order priced it: its
+     * guest, its address and the shop's default currency in the Context.
+     *
+     * A cart rule that expired since the order call is withdrawn first. validateOrder
+     * reads the cart total before it withdraws such a rule, so without this the
+     * order would be paid at the old price (contract v1.2 test 16).
+     */
+    public function useOrderCart(int $idCart): void
+    {
+        $cart = new \Cart($idCart);
+        $this->useCart($cart, new \Customer((int) $cart->id_customer));
+        \CartRule::autoRemoveFromCart($this->context);
+        \Cart::resetStaticCache();
+        \CartRule::resetStaticCache();
     }
 
     /**

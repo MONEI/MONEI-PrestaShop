@@ -85,6 +85,28 @@ class ConnectWiringTest extends TestCase
     }
 
     /**
+     * Bug: the agent callback wiring is removed or reordered while every pure test
+     * stays green: an agent payment settles outside its checkout lock, or unchecked
+     * against its attempt, or the paid-order guard runs after the order changed.
+     */
+    public function testAgentCallbacksSettleLockedAndCheckedAndPaidOrdersAreGuarded(): void
+    {
+        $this->assertStringContainsString(
+            'if($checkoutId===null){Monei::getService(\'service.order\')->createOrUpdateOrder($payment->getId(),false,$payment);}elseif(!$this->settleAgentPayment($payment,$checkoutId)){',
+            $this->method(self::VALIDATION, 'postProcess')
+        );
+        $agent = $this->method(self::VALIDATION, 'settleAgentPayment');
+        $this->assertBefore('$shop->withLock(AgentOrder::callbackLockName($checkoutId)', '$orders->rememberCallback(', $agent, 'the lock comes first');
+        $this->assertBefore('$orders->rememberCallback(', '->createOrUpdateOrder(', $agent, 'the attempt check comes before the order');
+        $this->assertBefore(
+            'PaidOrderGuard::decide(',
+            '$this->handleExistingOrder(',
+            $this->method('src/Service/Order/OrderService.php', 'createOrUpdateOrder'),
+            'the guard comes before the state change'
+        );
+    }
+
+    /**
      * Bug: a connected shop refuses a callback without MONEI-Signature (an account
      * whose v2 read failed sends none), or a manual shop stops refusing it.
      */

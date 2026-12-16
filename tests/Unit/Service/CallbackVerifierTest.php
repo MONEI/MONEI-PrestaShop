@@ -24,6 +24,8 @@ class CallbackVerifierTest extends TestCase
     private const ID = 'af6029f80f5fc73a8ad2753eea0b1be0';
     private const SECRET = 'mksec_test_secret';
     private const KEY = 'mk_test_key';
+    private const CHECKOUT = 'ucs_0123456789abcdef0123456789abcdef';
+    private const AGENT_PAYMENT = 'ae0000000000000000000000000000a1';
 
     /** @var int */
     private $now = 1700000000;
@@ -35,6 +37,8 @@ class CallbackVerifierTest extends TestCase
     private $fetchFails = false;
     /** @var array[] */
     private $fetches = [];
+    /** @var array<string, array> findAgentCart rows by checkout id */
+    private $agentCarts = [];
 
     protected function setUp(): void
     {
@@ -45,7 +49,7 @@ class CallbackVerifierTest extends TestCase
 
     private static function row(array $overrides = []): array
     {
-        return $overrides + ['orderId' => '1001', 'status' => 'PENDING', 'monei' => true, 'paid' => false, 'idShopGroup' => 0, 'idShop' => 0];
+        return $overrides + ['idCart' => 7, 'orderId' => '1001', 'status' => 'PENDING', 'monei' => true, 'paid' => false, 'idShopGroup' => 0, 'idShop' => 0];
     }
 
     private static function paymentFields(string $status, array $overrides = []): array
@@ -108,6 +112,9 @@ class CallbackVerifierTest extends TestCase
                 }
 
                 return ObjectSerializer::deserialize(json_decode((string) json_encode($this->remote)), '\Monei\Model\Payment');
+            },
+            function (string $checkoutId) {
+                return $this->agentCarts[$checkoutId] ?? null;
             }
         );
     }
@@ -591,5 +598,158 @@ class CallbackVerifierTest extends TestCase
         $manual = self::store(['MONEI_API_KEY' => 'pk_live_manual', 'MONEI_TEST_API_KEY' => 'pk_test_manual']);
 
         $this->assertSame([true, false], [$this->verifier($liveOnly)->anyModeConnected(), $this->verifier($manual)->anyModeConnected()]);
+    }
+
+    /**
+     * The findAgentCart row of a checkout bound to cart 42 of shop 2, with attempt 1
+     * still creating.
+     */
+    private function agentCheckout(array $overrides = []): array
+    {
+        return $overrides + [
+            'idCart' => 42,
+            'orderRef' => 'A1B2C3D4E',
+            'mode' => 'test',
+            'idShopGroup' => 1,
+            'idShop' => 2,
+            'paid' => false,
+            'monei' => true,
+            'attempts' => [1 => ['state' => 'creating', 'startedAt' => $this->now - 30, 'paymentId' => null]],
+        ];
+    }
+
+    private static function agentFields(string $status, array $overrides = [], array $metadata = []): array
+    {
+        return self::paymentFields($status, $overrides + [
+            'id' => self::AGENT_PAYMENT,
+            'orderId' => 'A1B2C3D4E',
+            'metadata' => $metadata + ['cart_id' => 42, 'agentCheckoutId' => self::CHECKOUT, 'attempt' => 1],
+        ]);
+    }
+
+    /**
+     * Shop 2 is connected in test mode. The callbacks come in on shop 1, which has
+     * no key.
+     */
+    private static function shop2Connected(): InMemoryConfigurationStore
+    {
+        $store = self::store(['MONEI_PRODUCTION_MODE' => '0']);
+        $store->set('MONEI_TEST_API_KEY', 'mk_test_shop2', 1, 2);
+        $store->set('MONEI_TEST_SIGNING_SECRET', 'mksec_shop2', 1, 2);
+
+        return $store;
+    }
+
+    /**
+     * Bug (contract test 15): a crash between an agent create and its monei2_payment
+     * row strands a paid cart, or the recovered payment is fetched with the key of
+     * the shop the request came in on.
+     *
+     * @dataProvider attemptsThatMayOwnThePayment
+     */
+    public function testAnAgentPaymentWithoutARowIsFetchedWithItsCartsShopKey(array $attempt): void
+    {
+        $this->rows = [];
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout(['attempts' => [1 => $attempt]]);
+        $this->remote = self::agentFields('SUCCEEDED');
+
+        $decision = $this->verifier(self::shop2Connected(), [1, 1])->verify(self::body(self::agentFields('SUCCEEDED')), null);
+
+        $this->assertSame([200, 'ok', self::AGENT_PAYMENT], [$decision['status'], $decision['reason'], $decision['payment']->getId()]);
+        $this->assertSame([['mk_test_shop2', self::AGENT_PAYMENT]], $this->fetches);
+    }
+
+    public function attemptsThatMayOwnThePayment(): array
+    {
+        return [
+            'an attempt still creating' => [['state' => 'creating', 'startedAt' => 1700000000 - 30, 'paymentId' => null]],
+            'a finished attempt that stored this payment' => [['state' => 'finished', 'startedAt' => 1, 'paymentId' => self::AGENT_PAYMENT]],
+        ];
+    }
+
+    /**
+     * Bug: a recovered payment of another cart, checkout, order or mode settles this
+     * cart; a late failure overwrites a cart a sibling payment paid; or a status
+     * already processed is processed again. Each answers 200, so MONEI does not retry.
+     *
+     * @dataProvider fetchedAgentPaymentsThatChangeNothing
+     */
+    public function testAFetchedAgentPaymentThatDoesNotFitChangesNothing(array $remote, array $checkout, string $reason): void
+    {
+        $this->rows = [];
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout($checkout);
+        $this->remote = $remote;
+
+        $decision = $this->verifier(self::shop2Connected(), [1, 1])->verify(self::body(self::agentFields('SUCCEEDED')), null);
+
+        $this->assertSame([200, null, $reason], [$decision['status'], $decision['payment'], $decision['reason']]);
+        $this->assertCount(1, $this->fetches);
+    }
+
+    public function fetchedAgentPaymentsThatChangeNothing(): array
+    {
+        return [
+            'another cart_id' => [self::agentFields('SUCCEEDED', [], ['cart_id' => 43]), [], 'agentCart'],
+            'another agentCheckoutId' => [self::agentFields('SUCCEEDED', [], ['agentCheckoutId' => 'ucs_ffffffffffffffffffffffffffffffff']), [], 'agentCart'],
+            'another orderId' => [self::agentFields('SUCCEEDED', ['orderId' => 'Z9Z9Z9Z9Z']), [], 'orderId'],
+            'a live payment of a test checkout' => [self::agentFields('SUCCEEDED', ['livemode' => true]), [], 'livemode'],
+            'a late FAILED after a sibling paid the cart' => [self::agentFields('FAILED'), ['paid' => true], 'paid'],
+            'a status MONEI sends no callback for' => [self::agentFields('PENDING'), [], 'notForward'],
+        ];
+    }
+
+    /**
+     * Bug: a known checkout id with made-up payment ids makes the shop call MONEI and
+     * spends its fetch quota, so the real callbacks of the shop get 503.
+     *
+     * @dataProvider agentClaimsRefusedBeforeAFetch
+     */
+    public function testAForgedAgentClaimSpendsNoQuota(array $body, array $attempts): void
+    {
+        $this->rows = [];
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout($attempts === [] ? [] : ['attempts' => $attempts]);
+        $store = self::shop2Connected();
+
+        $decision = $this->verifier($store, [1, 2])->verify(self::body($body), null);
+
+        $this->assertSame([200, null, 'payment'], [$decision['status'], $decision['payment'], $decision['reason']]);
+        $this->assertSame([], $this->fetches);
+        $this->assertSame('', $store->get(CallbackVerifier::QUOTA_KEY, 1, 2));
+    }
+
+    public function agentClaimsRefusedBeforeAFetch(): array
+    {
+        return [
+            'a checkout with no cart' => [self::agentFields('SUCCEEDED', [], ['agentCheckoutId' => 'ucs_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee']), []],
+            'an orderId that is not the checkout orderRef' => [self::agentFields('SUCCEEDED', ['orderId' => 'Z9Z9Z9Z9Z']), []],
+            'an attempt the checkout does not have' => [self::agentFields('SUCCEEDED', [], ['attempt' => 2]), []],
+            'a finished attempt that stored another payment' => [self::agentFields('SUCCEEDED'), [1 => ['state' => 'finished', 'startedAt' => 1700000000 - 30, 'paymentId' => str_repeat('b', 32)]]],
+            'an unknown attempt older than 7 days' => [self::agentFields('SUCCEEDED'), [1 => ['state' => 'unknown', 'startedAt' => 1700000000 - 7 * 86400 - 1, 'paymentId' => null]]],
+        ];
+    }
+
+    /**
+     * Bug: an agent payment made in test mode never settles after the shop switches
+     * to live, or a body that names a checkout of another cart picks the mode its
+     * signature is checked in.
+     */
+    public function testASignedAgentPaymentIsCheckedInItsCheckoutMode(): void
+    {
+        $store = self::shop2Connected();
+        $store->set('MONEI_PRODUCTION_MODE', '1', 1, 2);
+        $this->rows[self::AGENT_PAYMENT] = self::row(['idCart' => 42, 'orderId' => 'A1B2C3D4E', 'idShopGroup' => 1, 'idShop' => 2]);
+        $body = self::body(self::agentFields('SUCCEEDED'));
+        $signature = self::sign($body, 'v2', 'mksec_shop2');
+
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout();
+        $testCheckout = $this->verifier($store, [1, 1])->verify($body, $signature);
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout(['mode' => 'live']);
+        $liveCheckout = $this->verifier($store, [1, 1])->verify($body, $signature);
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout(['idCart' => 99]);
+        $otherCart = $this->verifier($store, [1, 1])->verify($body, $signature);
+
+        $this->assertSame('SUCCEEDED', $testCheckout['payment']->getStatus());
+        $this->assertSame([200, 'livemode'], [$liveCheckout['status'], $liveCheckout['reason']]);
+        $this->assertSame([200, 'livemode'], [$otherCart['status'], $otherCart['reason']]);
     }
 }
