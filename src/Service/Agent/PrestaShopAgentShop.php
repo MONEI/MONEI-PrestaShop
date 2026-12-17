@@ -47,6 +47,11 @@ class PrestaShopAgentShop implements AgentShopInterface
         $this->locks = $locks;
     }
 
+    public function store(): AgentAttemptStore
+    {
+        return $this->store;
+    }
+
     public function withLock(string $name, int $timeout, callable $work): bool
     {
         if (!$this->locks->acquireLock($name, $timeout)) {
@@ -355,9 +360,7 @@ class PrestaShopAgentShop implements AgentShopInterface
 
         return AgentQuoteMath::build(
             $lines,
-            array_map(static function (array $option) {
-                return ['id' => $option['id'], 'title' => $option['title'], 'amount' => $option['amount'], 'tax' => $option['tax'], 'freeShipping' => $option['freeShipping']];
-            }, $options),
+            $options,
             $selected,
             ['discount' => $discount, 'discountTax' => $discountGross - $discount, 'total' => $total],
             (string) (new \Currency((int) $cart->id_currency))->iso_code,

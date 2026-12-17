@@ -6,8 +6,6 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
-use PsMonei\Service\LockService;
-
 /**
  * The gzip bytes of the agent product feed of one shop and mode (shop contract
  * v1.2, Product feed).
@@ -25,16 +23,13 @@ class AgentFeed
     private $context;
     /** @var PrestaShopAgentShop */
     private $shop;
-    /** @var LockService */
-    private $locks;
     /** @var string */
     private $mode;
 
-    public function __construct(\Context $context, PrestaShopAgentShop $shop, LockService $locks, string $mode)
+    public function __construct(\Context $context, PrestaShopAgentShop $shop, string $mode)
     {
         $this->context = $context;
         $this->shop = $shop;
-        $this->locks = $locks;
         $this->mode = $mode;
     }
 
@@ -49,28 +44,23 @@ class AgentFeed
             return $fresh;
         }
 
-        $lock = 'agent_feed_' . (int) $this->context->shop->id . '_' . $this->mode;
-        if (!$this->locks->acquireLock($lock, 0)) {
-            return $this->cached(self::STALE);
-        }
-
-        try {
-            // Another request may have rebuilt it while this one waited for the lock.
-            $fresh = $this->cached(self::FRESH);
-            if ($fresh !== null) {
-                return $fresh;
+        $gzip = null;
+        $isLocked = $this->shop->withLock('agent_feed_' . (int) $this->context->shop->id . '_' . $this->mode, 0, function () use (&$gzip) {
+            // Another request may have rebuilt it since the first read.
+            $gzip = $this->cached(self::FRESH);
+            if ($gzip !== null) {
+                return;
             }
 
-            $gzip = gzencode($this->jsonLines());
-            if ($gzip === false) {
+            $bytes = gzencode($this->jsonLines());
+            if ($bytes === false) {
                 throw new \RuntimeException('gzencode failed');
             }
-            $this->store($gzip);
+            $this->store($bytes);
+            $gzip = $bytes;
+        });
 
-            return $gzip;
-        } finally {
-            $this->locks->releaseLock($lock);
-        }
+        return $isLocked ? $gzip : $this->cached(self::STALE);
     }
 
     private function path(): string
@@ -116,6 +106,8 @@ class AgentFeed
         $idLang = (int) $this->context->language->id;
         $currency = (string) $this->context->currency->iso_code;
         $shared = $this->sharedFields($idShop, $idLang);
+        // With stock management off, core sells every product and its quantity is stale.
+        $isStockManaged = (bool) \Configuration::get('PS_STOCK_MANAGEMENT');
 
         $lines = '';
         foreach ($this->productIds($idShop) as $idProduct) {
@@ -133,7 +125,7 @@ class AgentFeed
                         'brand' => (string) \Manufacturer::getNameById((int) $product->id_manufacturer),
                         'url' => (string) $this->context->link->getProductLink($product, null, null, null, $idLang, $idShop, $item['idAttribute'] ?: null),
                         'imageUrl' => $this->imageUrl($product, $item['idAttribute'], $idLang, $idShop),
-                        'availability' => \StockAvailable::getQuantityAvailableByProduct($idProduct, $item['idAttribute'] ?: null, $idShop) > 0 ? 'in_stock' : 'backorder',
+                        'availability' => !$isStockManaged || \StockAvailable::getQuantityAvailableByProduct($idProduct, $item['idAttribute'] ?: null, $idShop) > 0 ? 'in_stock' : 'backorder',
                         'groupId' => $item['idAttribute'] ? (string) $idProduct : null,
                         'variant' => $item['variant'],
                     ] + $shared,

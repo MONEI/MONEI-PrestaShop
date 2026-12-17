@@ -329,6 +329,7 @@ class CallbackVerifierTest extends TestCase
             'stored SUCCEEDED, order cancelled, fetched SUCCEEDED' => [['status' => 'SUCCEEDED', 'paid' => true], 'SUCCEEDED', null],
             'stored none, order cancelled, fetched SUCCEEDED' => [['status' => ''], 'SUCCEEDED', 'SUCCEEDED'],
             'stored PENDING, order cancelled, fetched SUCCEEDED' => [['status' => 'PENDING'], 'SUCCEEDED', 'SUCCEEDED'],
+            'stored PENDING_PROCESSING, fetched SUCCEEDED' => [['status' => 'PENDING_PROCESSING'], 'SUCCEEDED', 'SUCCEEDED'],
             'stored AUTHORIZED, fetched SUCCEEDED' => [['status' => 'AUTHORIZED'], 'SUCCEEDED', 'SUCCEEDED'],
             'stored AUTHORIZED, fetched CANCELED' => [['status' => 'AUTHORIZED'], 'CANCELED', 'CANCELED'],
             'stored SUCCEEDED, fetched AUTHORIZED' => [['status' => 'SUCCEEDED', 'paid' => true], 'AUTHORIZED', null],
@@ -663,6 +664,8 @@ class CallbackVerifierTest extends TestCase
     {
         return [
             'an attempt still creating' => [['state' => 'creating', 'startedAt' => 1700000000 - 30, 'paymentId' => null]],
+            'an attempt whose create answer was lost' => [['state' => 'unknown', 'startedAt' => 1700000000 - 30, 'paymentId' => null]],
+            'an unknown attempt exactly 7 days old' => [['state' => 'unknown', 'startedAt' => 1700000000 - 7 * 86400, 'paymentId' => null]],
             'a finished attempt that stored this payment' => [['state' => 'finished', 'startedAt' => 1, 'paymentId' => self::AGENT_PAYMENT]],
         ];
     }

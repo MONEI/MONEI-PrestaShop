@@ -6,7 +6,7 @@ if (!defined('_PS_VERSION_')) {
 
 /**
  * Upgrade to 2.4.0 - store agent checkouts and their payment attempts, serve the
- * agent product feed, and accept the PAID_OUT payment status.
+ * agent product feed, and accept the PAID_OUT and PENDING_PROCESSING payment statuses.
  *
  * ⚠️ `registerHook()` in `install()` runs only on a fresh install: without this
  * script an upgrading shop serves no feed.
@@ -22,12 +22,12 @@ function upgrade_module_2_4_0($module)
             return false;
         }
 
-        // The tables already exist, so install.php cannot add PAID_OUT to them. Without
-        // it, every save of a paid-out payment throws under strict SQL mode.
-        $statuses = 'ENUM("PENDING", "SUCCEEDED", "FAILED", "CANCELED", "REFUNDED", "PARTIALLY_REFUNDED", "AUTHORIZED", "EXPIRED", "UNKNOWN", "PAID_OUT") DEFAULT "PENDING"';
+        // The tables already exist, so install.php cannot add the statuses to them.
+        // Without them, every save of such a payment throws under strict SQL mode.
+        $statuses = 'ENUM("PENDING", "SUCCEEDED", "FAILED", "CANCELED", "REFUNDED", "PARTIALLY_REFUNDED", "AUTHORIZED", "EXPIRED", "UNKNOWN", "PAID_OUT", "PENDING_PROCESSING") DEFAULT "PENDING"';
         foreach (['monei2_payment', 'monei2_history'] as $table) {
             if (!Db::getInstance()->execute('ALTER TABLE `' . _DB_PREFIX_ . $table . '` MODIFY `status` ' . $statuses)) {
-                Monei::logError('[MONEI] Upgrade to 2.4.0 could not add PAID_OUT to ' . $table);
+                Monei::logError('[MONEI] Upgrade to 2.4.0 could not add the PAID_OUT and PENDING_PROCESSING statuses to ' . $table);
 
                 return false;
             }

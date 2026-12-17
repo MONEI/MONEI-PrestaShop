@@ -2,10 +2,7 @@
 
 use Monei\Model\Payment;
 use PsMonei\Repository\ConfigurationStore;
-use PsMonei\Service\Agent\AgentAttemptStore;
 use PsMonei\Service\Agent\AgentOrder;
-use PsMonei\Service\Agent\PrestaShopAgentShop;
-use PsMonei\Service\LockService;
 use PsMonei\Service\Monei\CallbackVerifier;
 use PsMonei\Service\Monei\MoneiClientFactory;
 use PsMonei\Service\Monei\MoneiService;
@@ -115,9 +112,8 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
      */
     private function settleAgentPayment(Payment $payment, string $checkoutId): bool
     {
-        $moneiService = Monei::getService('service.monei');
-        $store = new AgentAttemptStore($this->context, [$moneiService, 'createMoneiOrderId']);
-        $shop = new PrestaShopAgentShop($this->context, $store, $moneiService, new LockService());
+        $shop = $this->module->agentShop();
+        $store = $shop->store();
         $orders = new AgentOrder($shop, $store, 'time');
 
         // The LockService default wait.
@@ -242,7 +238,7 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
                 return MoneiClientFactory::create($apiKey, MoneiService::getUserAgent())->payments->get($paymentId);
             },
             function (string $checkoutId): ?array {
-                $store = new AgentAttemptStore($this->context, [Monei::getService('service.monei'), 'createMoneiOrderId']);
+                $store = $this->module->agentShop()->store();
                 $checkout = $store->checkout($checkoutId);
                 if ($checkout === null || $checkout['idCart'] === null) {
                     return null;

@@ -79,7 +79,7 @@
                                             <span class="badge badge-success monei-status-badge">{$paymentHistory.status|escape:'html':'UTF-8'}</span>
                                         {elseif $paymentHistory.status == 'FAILED'}
                                             <span class="badge badge-danger monei-status-badge">{$paymentHistory.status|escape:'html':'UTF-8'}</span>
-                                        {elseif $paymentHistory.status == 'PENDING'}
+                                        {elseif $paymentHistory.status == 'PENDING' or $paymentHistory.status == 'PENDING_PROCESSING'}
                                             <span class="badge badge-warning monei-status-badge">{$paymentHistory.status|escape:'html':'UTF-8'}</span>
                                         {elseif $paymentHistory.status == 'AUTHORIZED'}
                                             <span class="badge badge-info monei-status-badge">{$paymentHistory.status|escape:'html':'UTF-8'}</span>

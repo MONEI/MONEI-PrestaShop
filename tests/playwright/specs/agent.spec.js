@@ -5,6 +5,16 @@ const { test, expect } = require('../utils/test');
 const { baseUrl, containerName } = require('../utils/env');
 const { exec, mysql, psEval, setStock } = require('../utils/ps-cli');
 const { moneiOrderIdFor, moneiPayment } = require('../utils/customers');
+const {
+    CARDS,
+    completeThreeDs,
+    expectCardFieldsReady,
+    expectOrderConfirmation,
+    fillCard,
+    goToPaymentStep,
+    placeOrder,
+    selectPaymentOption,
+} = require('../utils/checkout');
 
 /**
  * The agent.quote and agent.order routes of shop contract v1.2, driven as MONEI
@@ -553,15 +563,11 @@ const createOrdinaryCart = () =>
         .map(Number);
 
 /**
- * Remove every checkout this spec made, with its guest, carts and addresses.
+ * Remove customers with their orders, carts, payment rows and addresses.
+ *
+ * @param {string} customers - Comma-separated customer ids, or 'NULL' or '' for none
  */
-const dropCheckouts = () => {
-    const where = `checkout_id LIKE '${ID_PREFIX}%' OR checkout_id LIKE 'ucs_aaaa%' OR checkout_id LIKE 'ucs_AAAA%'`;
-    // The agent guests, and the ordinary buyer of the test 16 row.
-    const customers = mysql(
-        `SELECT GROUP_CONCAT(id_customer) FROM ps_customer WHERE id_customer IN (SELECT id_customer FROM ps_monei2_agent_checkout WHERE ${where})` +
-            ` OR email = '${ORDINARY_BUYER}';`
-    );
+const dropCustomers = (customers) => {
     if (customers && customers !== 'NULL') {
         const carts = mysql(
             `SELECT GROUP_CONCAT(id_cart) FROM ps_cart WHERE id_customer IN (${customers});`
@@ -586,6 +592,20 @@ const dropCheckouts = () => {
                 ` DELETE FROM ps_guest WHERE id_customer IN (${customers}); DELETE FROM ps_customer WHERE id_customer IN (${customers});`
         );
     }
+};
+
+/**
+ * Remove every checkout this spec made, with its guest, carts and addresses.
+ */
+const dropCheckouts = () => {
+    const where = `checkout_id LIKE '${ID_PREFIX}%' OR checkout_id LIKE 'ucs_aaaa%' OR checkout_id LIKE 'ucs_AAAA%'`;
+    // The agent guests, and the ordinary buyer of the test 16 row.
+    dropCustomers(
+        mysql(
+            `SELECT GROUP_CONCAT(id_customer) FROM ps_customer WHERE id_customer IN (SELECT id_customer FROM ps_monei2_agent_checkout WHERE ${where})` +
+                ` OR email = '${ORDINARY_BUYER}';`
+        )
+    );
     mysql(
         `DELETE FROM ps_monei2_agent_attempt WHERE ${where}; DELETE FROM ps_monei2_agent_checkout WHERE ${where};`
     );
@@ -832,9 +852,8 @@ test.describe('agent seller: quote and order routes', () => {
         }
     });
 
-    // The restricted-country page needs core geolocation, which runs only with a
-    // MaxMind database in app/Resources/geoip. The dev stack has none.
-    test.skip('a request from a restricted country answers JSON', () => {});
+    // No restricted-country row: core geolocation runs only with a MaxMind database
+    // in app/Resources/geoip, which the dev stack lacks. AgentWiringTest pins it.
 
     test.describe('quote messages', () => {
         test('unsellable products are not_found and left out of lines', async ({ request }) => {
@@ -1278,7 +1297,9 @@ test.describe('agent seller: quote and order routes', () => {
                     );
                     expect(quote.status).toBe(200);
                     expectQuoteShape(quote.body);
-                    expect(codes(quote.body)).toContain('price_changed');
+                    expect(
+                        codes(quote.body).filter((code) => code === 'price_changed')
+                    ).toHaveLength(1);
                     const order = await post(
                         request,
                         'order',
@@ -2065,31 +2086,26 @@ test.describe('agent seller: quote and order routes', () => {
         });
 
         test('the return of a second SUCCEEDED for a paid cart lands on the order confirmation', async ({
+            page,
             request,
         }) => {
             // Bug caught: a buyer who paid twice lands on the checkout error page, or the
             // second charge gets no note. The confirmation GET fetches the payment from
-            // MONEI, so this row takes a paid order of an earlier real checkout.
-            const row = mysql(
-                `SELECT CONCAT(o.id_order, ',', o.reference, ',', op.transaction_id) FROM ps_orders o` +
-                    ` JOIN ps_order_payment op ON op.order_reference = o.reference` +
-                    ` JOIN ps_customer c ON c.id_customer = o.id_customer` +
-                    ` WHERE o.module = 'monei' AND o.current_state = 2 AND op.transaction_id <> ''` +
-                    ` AND c.email NOT LIKE '%@agent.invalid'` +
-                    ` AND o.id_customer NOT IN (SELECT id_customer FROM ps_monei2_agent_checkout) ORDER BY o.id_order DESC LIMIT 1;`
-            );
-            test.skip(!row, 'environmental: no paid MONEI order of a real checkout on this stack');
-            const [idOrder, reference, paymentId] = row.split(',');
-            const tables = [
-                ['orders', `id_order = ${idOrder}`],
-                ['order_payment', `order_reference = '${reference}'`],
-                ['order_history', `id_order = ${idOrder}`],
-                ['monei2_order_payment', `id_order = ${idOrder}`],
-                ['monei2_payment', `id_payment = '${paymentId}'`],
-                ['monei2_history', `id_payment = '${paymentId}'`],
-            ];
-            const snapshot = tables.map(([table, where]) => snapshotRows(table, where));
+            // MONEI, so this row pays a card checkout of its own.
+            const email = await goToPaymentStep(page);
             try {
+                await selectPaymentOption(page, /credit card/i);
+                await expectCardFieldsReady(page);
+                await fillCard(page, CARDS.direct);
+                await placeOrder(page);
+                await completeThreeDs(page);
+                await expectOrderConfirmation(page);
+                const [idOrder, reference, paymentId] = mysql(
+                    `SELECT o.id_order, o.reference, op.transaction_id FROM ps_orders o JOIN ps_customer c ON c.id_customer = o.id_customer` +
+                        ` JOIN ps_order_payment op ON op.order_reference = o.reference WHERE c.email = '${email}';`
+                ).split('\t');
+                expect(paymentId).toMatch(/^[0-9a-f]{40}$/);
+
                 // The order records another payment, so this one is a second charge.
                 mysql(
                     `UPDATE ps_order_payment SET transaction_id = '${crypto.randomBytes(20).toString('hex')}' WHERE order_reference = '${reference}';` +
@@ -2112,6 +2128,80 @@ test.describe('agent seller: quote and order routes', () => {
                 );
                 expect(order.split('|')[0]).toBe('2');
             } finally {
+                dropCustomers(
+                    mysql(
+                        `SELECT GROUP_CONCAT(id_customer) FROM ps_customer WHERE email = '${email}';`
+                    )
+                );
+            }
+        });
+
+        test("the buyer's return with an agent payment settles nothing and shows guest tracking", async ({
+            request,
+        }) => {
+            // Bug caught: the public confirmation page pays an agent order outside its
+            // callback checks (a held payment pays, a repriced cart pays the old
+            // total), or shows the agent guest's order page to whoever has the payment
+            // id. The page fetches the payment from MONEI, where this spec's Bizum
+            // payments stay PENDING, so the row takes a succeeded agent payment of the
+            // scripted agent e2e.
+            const candidates = mysql(
+                `SELECT CONCAT(o.id_order, ',', o.id_cart, ',', op.id_payment) FROM ps_monei2_order_payment op` +
+                    ` JOIN ps_orders o ON o.id_order = op.id_order JOIN ps_monei2_agent_checkout c ON c.id_cart = o.id_cart` +
+                    ` WHERE c.checkout_id NOT LIKE '${ID_PREFIX}%' ORDER BY o.id_order DESC LIMIT 5;`
+            )
+                .split('\n')
+                .filter(Boolean);
+            const row = candidates.find(
+                (candidate) => moneiPayment(candidate.split(',')[2]).status === 'SUCCEEDED'
+            );
+            test.skip(!row, 'environmental: no succeeded agent payment of the scripted agent e2e');
+            const [idOrder, idCart, paymentId] = row.split(',');
+            const confirmation = () =>
+                request.get(
+                    `/index.php?fc=module&module=monei&controller=confirmation&id=${paymentId}`,
+                    {
+                        maxRedirects: 0,
+                    }
+                );
+            const expectGuestTracking = (response) => {
+                expect(response.status()).toBe(302);
+                expect(response.headers().location).toMatch(/guest-tracking/);
+                expect(response.headers().location).not.toMatch(/order-confirmation/);
+            };
+
+            // The order is made: the guest's order page is never shown.
+            expectGuestTracking(await confirmation());
+
+            // No order yet, as for a held payment: the return makes none.
+            const tables = [
+                ['monei2_order_payment', `id_payment = '${paymentId}'`],
+                ['monei2_payment', `id_payment = '${paymentId}'`],
+                ['monei2_history', `id_payment = '${paymentId}'`],
+            ];
+            const snapshot = tables.map(([table, where]) => snapshotRows(table, where));
+            mysql(
+                `UPDATE ps_orders SET id_cart = 0 WHERE id_order = ${idOrder};` +
+                    ` DELETE FROM ps_monei2_order_payment WHERE id_payment = '${paymentId}';`
+            );
+            try {
+                expectGuestTracking(await confirmation());
+                expect(mysql(`SELECT COUNT(*) FROM ps_orders WHERE id_cart = ${idCart};`)).toBe(
+                    '0'
+                );
+                expect(
+                    mysql(
+                        `SELECT COUNT(*) FROM ps_monei2_order_payment WHERE id_payment = '${paymentId}';`
+                    )
+                ).toBe('0');
+            } finally {
+                const made = mysql(
+                    `SELECT GROUP_CONCAT(id_order) FROM ps_orders WHERE id_cart = ${idCart};`
+                );
+                if (made && made !== 'NULL') {
+                    dropOrders(made);
+                }
+                mysql(`UPDATE ps_orders SET id_cart = ${idCart} WHERE id_order = ${idOrder};`);
                 tables.forEach(([table, where], i) => restoreRows(table, where, snapshot[i]));
             }
         });
@@ -2292,6 +2382,40 @@ test.describe('agent seller: quote and order routes', () => {
                 expect(minorOf(sale.sale_price)).toBe(Math.round(minorOf(regular.price) * 0.75));
             } finally {
                 mysql(`DELETE FROM ps_specific_price WHERE id_specific_price = ${Number(idSale)};`);
+            }
+        });
+
+        test('an item with no stock is backorder, and in_stock while stock management is off', async ({
+            request,
+        }) => {
+            // Bug caught: with stock management off, core sells every product, yet
+            // its stale quantity of 0 advertises it as backorder.
+            const stock = snapshotRows(
+                'stock_available',
+                'id_product = 6 AND id_product_attribute = 0'
+            );
+            const managed = mysql(
+                "SELECT value FROM ps_configuration WHERE name = 'PS_STOCK_MANAGEMENT';"
+            );
+            const availability = async () =>
+                (await getFeed(request)).find((row) => row.item_id === '6').availability;
+            try {
+                mysql(
+                    'UPDATE ps_stock_available SET quantity = 0, out_of_stock = 1 WHERE id_product = 6 AND id_product_attribute = 0;'
+                );
+                clearFeedCache();
+                expect(await availability()).toBe('backorder');
+                setEverywhere('PS_STOCK_MANAGEMENT', '0');
+                clearFeedCache();
+                expect(await availability()).toBe('in_stock');
+            } finally {
+                setEverywhere('PS_STOCK_MANAGEMENT', managed);
+                restoreRows(
+                    'stock_available',
+                    'id_product = 6 AND id_product_attribute = 0',
+                    stock
+                );
+                clearFeedCache();
             }
         });
 

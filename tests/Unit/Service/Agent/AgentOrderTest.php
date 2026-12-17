@@ -773,6 +773,29 @@ class AgentOrderTest extends TestCase
         ];
     }
 
+    /**
+     * @dataProvider refusedRebuilds
+     */
+    public function testTheLatestSuccessIsHeldWhenARefusedOrderCallRebuiltItsCartWithOtherLines(array $refused, string $expected): void
+    {
+        // Bug caught: attempt 1's unconfirmed card payment succeeds after attempt 2
+        // rebuilt the order cart and was refused, so the buyer pays for attempt 2's
+        // lines at attempt 1's equal total.
+        $first = $this->body();
+        $this->assertSame(['error' => 'total_changed'], $this->body(['attempt' => 2] + $refused));
+        $this->assertSame([1], array_keys($this->shop->attemptRows[self::CHECKOUT]));
+
+        $this->assertSame($expected, $this->orders->rememberCallback($this->payment($first, 1, 'SUCCEEDED')));
+    }
+
+    public function refusedRebuilds(): array
+    {
+        return [
+            'other lines' => [['lines' => [['id' => '43', 'quantity' => 2]]], 'hold'],
+            'the same lines' => [['expectedTotal' => 3024], 'apply'],
+        ];
+    }
+
     public function testAnEarlierAuthorizationHoldsTheOrderEvenForTheSameLines(): void
     {
         // Bug caught (v1.2 Earlier attempt success): an earlier authorization pays
@@ -888,6 +911,17 @@ class AgentOrderTest extends TestCase
         $this->assertSame([], $this->shop->creates);
     }
 
+    public function testTheQuoteAndTheOrderWaitOnTheCallbacksCheckoutLock(): void
+    {
+        // Bug caught: a quote or an order rewrites the cart while a callback of the
+        // same checkout settles it, or waits so long that MONEI's call times out.
+        $this->orders->quote($this->quoteRequest(), 'test');
+        $this->body();
+
+        $lock = AgentOrder::callbackLockName(self::CHECKOUT);
+        $this->assertSame([[$lock, 1], [$lock, 4]], $this->shop->locks);
+    }
+
     public function testTheLockNameFitsMysql(): void
     {
         // Bug caught: GET_LOCK refuses a name over 64 characters with the monei_
@@ -970,6 +1004,16 @@ class AgentOrderTest extends TestCase
             'JPY into a EUR shop' => ['EUR', 'JPY', [['code' => 'price_changed']]],
             'JPY in a JPY shop' => ['JPY', 'JPY', [['code' => 'price_changed']]],
         ];
+    }
+
+    public function testAQuoteSaysPriceChangedOnceWhenTheShopAlreadySaysIt(): void
+    {
+        // Bug caught: the agent shows the buyer the same message twice.
+        $this->shop->quoteMessages = [['code' => 'price_changed']];
+
+        $answer = $this->orders->quote($this->quoteRequest(['currency' => 'USD']), 'test');
+
+        $this->assertSame([['code' => 'price_changed']], $answer['body']['messages']);
     }
 
     public function testAQuoteNeverTouchesTheOrderCart(): void

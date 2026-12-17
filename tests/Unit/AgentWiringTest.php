@@ -79,8 +79,9 @@ class AgentWiringTest extends TestCase
 
     /**
      * Bug: the registration retry runs only on the Orders page or on every AJAX call,
-     * a lock timeout breaks every back-office page, or an employee without module
-     * access triggers MONEI calls.
+     * a lock timeout breaks every back-office page, a page waits for another
+     * request's registration lock, or an employee without module access triggers
+     * MONEI calls.
      */
     public function testTheBackOfficeRetryRunsBeforeTheOrdersReturnAfterTheAjaxCheck(): void
     {
@@ -90,7 +91,7 @@ class AgentWiringTest extends TestCase
         $this->assertBefore('$isAjax=', '$this->retryAgentRegistration();', $hook, 'AJAX check first');
         $this->assertBefore('$this->retryAgentRegistration();', '!==\'AdminOrders\'', $hook, 'retry on every page');
         $this->assertMatchesRegularExpression(
-            '/try\{if\(\$this->agentRegistration\(\.\.\.\$scope\)->retry\(\)\)\{return;\}\}catch\(Throwable\$e\)\{/',
+            '/try\{if\(\$this->agentRegistration\(\$scope\[0\],\$scope\[1\],0\)->retry\(\)\)\{return;\}\}catch\(Throwable\$e\)\{/',
             $this->method('retryAgentRegistration')
         );
     }
@@ -138,8 +139,9 @@ class AgentWiringTest extends TestCase
     public function testTheSaveChecksTheOrderStatesAndTheLocksWhileSalesAreOn(): void
     {
         $toggle = $this->method('saveAgentShop');
-        $this->assertBefore('self::canNestLocks()', '$agentShop->saveToggle(', $toggle, 'MySQL checked before turning on');
+        $this->assertBefore('AgentOrder::canNestLocks((string)Db::getInstance()->getVersion())', '$agentShop->saveToggle(', $toggle, 'MySQL checked before turning on');
         $this->assertBefore('$this->agentOrderStateProblem(', '$agentShop->saveToggle(', $toggle, 'states checked before turning on');
+        $this->assertBefore('if($problem!==null){$this->warning[]=$problem;return;}', '$agentShop->saveToggle(', $toggle, 'a problem refuses the toggle');
 
         $save = $this->method('postProcess');
         $status = substr($save, (int) strpos($save, 'case3:'), (int) strpos($save, 'case4:') - (int) strpos($save, 'case3:'));
@@ -197,6 +199,19 @@ class AgentWiringTest extends TestCase
 
         $this->assertSame(3, substr_count($lock, '->getValue($sql,false)'));
         $this->assertStringNotContainsString('->getValue($sql)', $lock);
+    }
+
+    /**
+     * Bug: core geolocation reads MONEI's egress IP as the buyer's country and
+     * answers an agent call with the restricted-country page. The dev stack has no
+     * MaxMind database, so no spec row can catch it.
+     */
+    public function testGeolocationNeverBlocksAnAgentCall(): void
+    {
+        $this->assertStringContainsString(
+            'protectedfunctiongeolocationManagement($defaultCountry){returnfalse;}',
+            $this->code('src/Controller/AgentModuleFrontController.php')
+        );
     }
 
     /**

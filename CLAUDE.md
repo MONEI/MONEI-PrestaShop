@@ -39,6 +39,9 @@ init scripts as `www-data`, which cannot write `/etc/nginx` — so bring the sta
 up with `docker compose up -d --build`, and if the back office refuses to log
 in over the tunnel, that is the first thing to check.
 
+The agent specs need more setup (shop 2, Connect keys, the dev API): see
+"Agent seller specs" in `tests/playwright/README.md`.
+
 ### Cache Clearing (PrestaShop Flashlight)
 When using PrestaShop Flashlight Docker environment, clear cache after module changes:
 ```bash
@@ -99,6 +102,7 @@ Log locations:
 
 ### Key Directories
 - `/src`: Business logic with PSR-4 autoloading
+  - `Controller/`: Shared base front controllers (the agent routes)
   - `Entity/`: Database models extending PrestaShop's ObjectModel
   - `Repository/`: Data access layer (e.g., MoneiPaymentRepository)
   - `Service/`: Core services (MoneiService, OrderService, PaymentOptionService)
@@ -127,6 +131,11 @@ Tables (prefixed with `monei2_`):
   Kept on uninstall, so a later erasure can still reach the MONEI customers
 - `monei2_agent_checkout`, `monei2_agent_attempt`: agent checkouts and their
   payment attempts (see Agent Seller)
+
+⚠️ The `status` columns of `monei2_payment` and `monei2_history` are ENUMs, and
+the connection runs in strict SQL mode: a MONEI status the ENUM does not list
+makes `saveMoneiPayment` throw. Add each new SDK status (`PaymentStatus`) to
+`sql/install.php` and to an upgrade script that runs `ALTER TABLE … MODIFY`.
 
 ### Payment Flow
 1. **Initiation**: Customer selects MONEI payment → `RedirectModuleFrontController`

@@ -74,7 +74,9 @@ class OrderService
                 // If order already exists and redirect is requested, redirect to confirmation page
                 if ($redirectToConfirmationPage) {
                     $order = new \Order($orderPaymentExists['id_order']);
-                    if (\Validate::isLoadedObject($order)) {
+                    if (\Validate::isLoadedObject($order) && $verifiedPayment === null && self::isAgentCart((int) $order->id_cart)) {
+                        $this->refuseAgentReturn((string) $moneiPaymentId, $lockName, $redirectToConfirmationPage);
+                    } elseif (\Validate::isLoadedObject($order)) {
                         $cart = new \Cart($order->id_cart);
                         $customer = new \Customer($order->id_customer);
                         $this->handlePostOrderCreation($redirectToConfirmationPage, $cart, $customer, $order);
@@ -85,6 +87,11 @@ class OrderService
             }
 
             $moneiPayment = $verifiedPayment ?? $this->moneiService->getMoneiPayment($moneiPaymentId);
+            if ($verifiedPayment === null && !empty(((array) $moneiPayment->getMetadata())['agentCheckoutId'])) {
+                $this->refuseAgentReturn((string) $moneiPaymentId, $lockName, $redirectToConfirmationPage);
+
+                return;
+            }
 
             $cartId = $this->moneiService->getCartIdFromPayment($moneiPayment);
 
@@ -126,7 +133,10 @@ class OrderService
                     'order' => $existingOrder,
                 ];
             } else {
-                $order = $this->handleExistingOrder($existingOrder, $orderStateId, $moneiPayment);
+                $order = $existingOrder;
+                if ($order !== null) {
+                    $this->updateExistingOrder($order, $orderStateId, $moneiPayment);
+                }
 
                 // Create order only for non-terminal-failure payments
                 if (!$order && !$isTerminalFailure) {
@@ -211,6 +221,7 @@ class OrderService
             PaymentStatus::REFUNDED => 'MONEI_STATUS_REFUNDED',
             PaymentStatus::PARTIALLY_REFUNDED => 'MONEI_STATUS_PARTIALLY_REFUNDED',
             PaymentStatus::PENDING => 'MONEI_STATUS_PENDING',
+            PaymentStatus::PENDING_PROCESSING => 'MONEI_STATUS_PENDING',
             PaymentStatus::SUCCEEDED => 'MONEI_STATUS_SUCCEEDED',
             // A payout follows SUCCEEDED; its callback may be the first one that arrives.
             PaymentStatus::PAID_OUT => 'MONEI_STATUS_SUCCEEDED',
@@ -267,13 +278,28 @@ class OrderService
         return $customer;
     }
 
-    private function handleExistingOrder(?\Order $existingOrder, $orderStateId, $moneiPayment)
+    /**
+     * The buyer's return with an agent payment changes nothing: only its verified
+     * callback settles it, under the checkout lock (AgentOrder::rememberCallback).
+     * The buyer goes to guest tracking, the agent completeUrl, never to the order
+     * page of the checkout's guest.
+     */
+    private function refuseAgentReturn(string $moneiPaymentId, string $lockName, bool $redirect): void
     {
-        if ($existingOrder !== null) {
-            $this->updateExistingOrder($existingOrder, $orderStateId, $moneiPayment);
+        \Monei::logWarning('[MONEI] Agent payment return not processed: only its callback settles it [payment_id=' . $moneiPaymentId . ']');
+        if ($redirect) {
+            // Tools::redirect() exits, so the finally block does not run.
+            $this->lockService->releaseLock($lockName);
+            \Tools::redirect($this->context->link->getPageLink('guest-tracking'));
         }
+    }
 
-        return $existingOrder;
+    private static function isAgentCart(int $idCart): bool
+    {
+        return (bool) \Db::getInstance()->getValue(
+            'SELECT 1 FROM `' . _DB_PREFIX_ . 'monei2_agent_checkout` WHERE `id_cart` = ' . $idCart,
+            false
+        );
     }
 
     /**

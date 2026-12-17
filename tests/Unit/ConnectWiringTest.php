@@ -98,9 +98,16 @@ class ConnectWiringTest extends TestCase
         $agent = $this->method(self::VALIDATION, 'settleAgentPayment');
         $this->assertBefore('$shop->withLock(AgentOrder::callbackLockName($checkoutId)', '$orders->rememberCallback(', $agent, 'the lock comes first');
         $this->assertBefore('$orders->rememberCallback(', '->createOrUpdateOrder(', $agent, 'the attempt check comes before the order');
+        // The buyer's return (no verified payment) never settles an agent payment.
+        $order = $this->method('src/Service/Order/OrderService.php', 'createOrUpdateOrder');
+        $this->assertStringContainsString(
+            'if($verifiedPayment===null&&!empty(((array)$moneiPayment->getMetadata())[\'agentCheckoutId\'])){$this->refuseAgentReturn(',
+            $order
+        );
+        $this->assertBefore('$this->refuseAgentReturn(', 'PaidOrderGuard::decide(', $order, 'the return check comes before the order');
         $this->assertBefore(
             'PaidOrderGuard::decide(',
-            '$this->handleExistingOrder(',
+            '$this->updateExistingOrder($order,',
             $this->method('src/Service/Order/OrderService.php', 'createOrUpdateOrder'),
             'the guard comes before the state change'
         );

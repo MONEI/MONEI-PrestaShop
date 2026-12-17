@@ -219,7 +219,7 @@ final class AgentOrder
     private function callbackVerdict(array $checkout, array $row, int $attempt, string $status): string
     {
         // PAID_OUT follows SUCCEEDED: the payout of a held payment stays held.
-        if (!in_array($status, ['SUCCEEDED', 'AUTHORIZED', 'PAID_OUT'], true)) {
+        if (!in_array($status, self::PAID, true)) {
             return 'apply';
         }
 
@@ -238,13 +238,18 @@ final class AgentOrder
         if (!$isLatest && $status === 'AUTHORIZED') {
             return 'hold';
         }
-        if (!$isLatest) {
-            $live = $this->shop->liveLines($checkout['idCart']);
-            $liveHash = self::linesHash($live['lines'], $live['shippingMethod'], $live['shippingLabel']);
-            // linesHash() is never empty, so a row with no stored fingerprint holds.
-            if ($row['linesHash'] !== $liveHash || $row['amount'] !== $live['amount'] || $row['currency'] !== $live['currency']) {
-                return 'hold';
-            }
+        $live = $this->shop->liveLines($checkout['idCart']);
+        $liveHash = self::linesHash($live['lines'], $live['shippingMethod'], $live['shippingLabel']);
+        // linesHash() is never empty, so a row with no stored fingerprint holds. Also
+        // the latest attempt: a later order call refused after its cart rebuild
+        // leaves the cart with other lines and no newer attempt.
+        if ($row['linesHash'] !== $liveHash) {
+            return 'hold';
+        }
+        // The latest attempt's amount check is the order's own: a repriced cart
+        // gives a held, unpaid order (test 16).
+        if (!$isLatest && ($row['amount'] !== $live['amount'] || $row['currency'] !== $live['currency'])) {
+            return 'hold';
         }
 
         return $order !== null || self::hasHeldAttempt($attempts) ? 'review' : 'apply';
@@ -252,8 +257,10 @@ final class AgentOrder
 
     /**
      * @param mixed $value an int, or a numeric string from the payment metadata
+     *
+     * @return int|null null when it is not a positive attempt number
      */
-    private static function attemptNumber($value): ?int
+    public static function attemptNumber($value): ?int
     {
         if (is_string($value) && preg_match('/^[0-9]+\z/', $value)) {
             $value = (int) $value;

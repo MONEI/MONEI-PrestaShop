@@ -53,6 +53,7 @@ class MoneiConfirmationModuleFrontController extends ModuleFrontController
                     break;
 
                 case PaymentStatus::PENDING:
+                case PaymentStatus::PENDING_PROCESSING:
                     $this->handlePendingPayment($payment);
 
                     break;

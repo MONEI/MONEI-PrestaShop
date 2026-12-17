@@ -1386,8 +1386,10 @@ class Monei extends PaymentModule
 
     /**
      * The AgentShop registration of one shop scope.
+     *
+     * @param int $lockWait seconds to wait for another request's registration lock
      */
-    public function agentRegistration(int $idShopGroup, int $idShop): AgentRegistration
+    public function agentRegistration(int $idShopGroup, int $idShop, int $lockWait = 10): AgentRegistration
     {
         return new AgentRegistration(
             new ConfigurationStore(),
@@ -1398,6 +1400,7 @@ class Monei extends PaymentModule
                     $response = (new Monei\Internal\GuzzleHttp\Client())->request($args['method'], MoneiClientFactory::apiBaseUrl() . $path, [
                         'headers' => ($args['headers'] ?? []) + ['User-Agent' => MoneiService::getUserAgent()],
                         'body' => $args['body'] ?? null,
+                        'connect_timeout' => 3,
                         'timeout' => 10,
                         'http_errors' => false,
                         'allow_redirects' => false,
@@ -1414,11 +1417,21 @@ class Monei extends PaymentModule
 
                 return AgentRegistration::installPrefix((string) $shop->physical_uri, (string) $shop->virtual_uri);
             },
-            static function (string $name, callable $work) {
-                return (new LockService())->executeWithLock($name, $work);
+            static function (string $name, callable $work) use ($lockWait) {
+                return (new LockService())->executeWithLock($name, $work, $lockWait);
             },
             'time'
         );
+    }
+
+    /**
+     * The agent shop adapter of this request's Context, with its attempt store.
+     */
+    public function agentShop(): PrestaShopAgentShop
+    {
+        $moneiService = self::getService('service.monei');
+
+        return new PrestaShopAgentShop($this->context, new AgentAttemptStore($this->context, [$moneiService, 'createMoneiOrderId']), $moneiService, new LockService());
     }
 
     /**
@@ -1471,15 +1484,6 @@ class Monei extends PaymentModule
     }
 
     /**
-     * MySQL before 5.7.5 releases a held lock on the next GET_LOCK, and an agent
-     * callback holds its checkout lock while the order code takes its payment lock.
-     */
-    private static function canNestLocks(): bool
-    {
-        return AgentOrder::canNestLocks((string) Db::getInstance()->getVersion());
-    }
-
-    /**
      * The "Sell through AI agents" part of a General settings save. The toggle is
      * saved only through AgentRegistration, never by the generic save loop.
      */
@@ -1508,7 +1512,7 @@ class Monei extends PaymentModule
             }
             if ($isWanted && !$agentShop->isEnabled()) {
                 [$idShopGroup, $idShop] = $this->shopScope();
-                $problem = self::canNestLocks() ? null : $this->l('AI agent sales need MySQL 5.7.5 or later, or MariaDB 10.0.2 or later.');
+                $problem = AgentOrder::canNestLocks((string) Db::getInstance()->getVersion()) ? null : $this->l('AI agent sales need MySQL 5.7.5 or later, or MariaDB 10.0.2 or later.');
                 $problem = $problem ?? $this->agentOrderStateProblem(
                     (int) Configuration::get('MONEI_STATUS_SUCCEEDED', null, $idShopGroup, $idShop),
                     (int) Configuration::get('MONEI_STATUS_FAILED', null, $idShopGroup, $idShop)
@@ -1654,14 +1658,7 @@ class Monei extends PaymentModule
             // front controller builds.
             $this->context->container = PrestaShop\PrestaShop\Adapter\ContainerBuilder::getContainer('front', _PS_MODE_DEV_);
         }
-        $moneiService = self::getService('service.monei');
-        $shop = new PrestaShopAgentShop(
-            $this->context,
-            new AgentAttemptStore($this->context, [$moneiService, 'createMoneiOrderId']),
-            $moneiService,
-            new LockService()
-        );
-        $gzip = (new AgentFeed($this->context, $shop, new LockService(), $mode))->body();
+        $gzip = (new AgentFeed($this->context, $this->agentShop(), $mode))->body();
         if ($gzip === null) {
             return self::agentFeedRefusal(503, 'unavailable', ['Retry-After' => '1']);
         }
@@ -1703,7 +1700,8 @@ class Monei extends PaymentModule
     {
         foreach ($this->agentScopes() as $scope) {
             try {
-                if ($this->agentRegistration(...$scope)->retry()) {
+                // No wait: a back-office page must not hang while a save registers.
+                if ($this->agentRegistration($scope[0], $scope[1], 0)->retry()) {
                     return;
                 }
             } catch (Throwable $e) {

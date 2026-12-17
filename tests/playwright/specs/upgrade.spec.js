@@ -150,9 +150,9 @@ const statusColumnType = (table) =>
     );
 
 test.describe('upgrade to 2.4.0', () => {
-    test('creates the agent tables, attaches the feed hook on every shop, accepts PAID_OUT and leaves agent sales off', async () => {
+    test('creates the agent tables, attaches the feed hook on every shop, accepts PAID_OUT and PENDING_PROCESSING and leaves agent sales off', async () => {
         // Rewind to the state a 2.3.3 merchant is in: no agent tables, no feed hook,
-        // no PAID_OUT status and no agent settings. Other specs leave agent rows and
+        // no PAID_OUT or PENDING_PROCESSING status and no agent settings. Other specs leave agent rows and
         // checkouts; they are set aside in MySQL and put back.
         mysql(
             `DROP TABLE IF EXISTS spec_agent_config; CREATE TABLE spec_agent_config AS SELECT * FROM ps_configuration WHERE ${AGENT_CONFIG};` +
@@ -165,7 +165,7 @@ test.describe('upgrade to 2.4.0', () => {
         try {
             setInstalledVersion('2.3.3');
             AGENT_TABLES.forEach((table) => mysql(`DROP TABLE IF EXISTS ${table};`));
-            // Fails while a row holds PAID_OUT: such a store has already upgraded.
+            // Fails while a row holds a new status: such a store has already upgraded.
             STATUS_TABLES.forEach((table) =>
                 mysql(`ALTER TABLE ${table} MODIFY status ENUM(${OLD_STATUSES}) DEFAULT 'PENDING';`)
             );
@@ -193,11 +193,11 @@ test.describe('upgrade to 2.4.0', () => {
                     "SELECT COUNT(*) FROM ps_module_shop ms JOIN ps_module m USING (id_module) WHERE m.name = 'monei' AND ms.id_shop = 2;"
                 )
             ).toBe('1');
-            // Bug caught: the column refuses PAID_OUT, so every save of a paid-out
-            // payment throws and its callback answers 400.
+            // Bug caught: the column refuses PAID_OUT or PENDING_PROCESSING, so every
+            // save of such a payment throws and its callback answers 400.
             STATUS_TABLES.forEach((table) =>
-                expect(statusColumnType(table), `${table} should accept PAID_OUT`).toBe(
-                    `enum(${OLD_STATUSES},'PAID_OUT')`
+                expect(statusColumnType(table), `${table} should accept the new statuses`).toBe(
+                    `enum(${OLD_STATUSES},'PAID_OUT','PENDING_PROCESSING')`
                 )
             );
             // A case-insensitive key would make ucs_a… and ucs_A… one checkout.

@@ -7,12 +7,9 @@ if (!defined('_PS_VERSION_')) {
 }
 
 use PsMonei\Exception\AgentRequestException;
-use PsMonei\Service\Agent\AgentAttemptStore;
 use PsMonei\Service\Agent\AgentOrder;
 use PsMonei\Service\Agent\AgentRequest;
 use PsMonei\Service\Agent\AgentSignature;
-use PsMonei\Service\Agent\PrestaShopAgentShop;
-use PsMonei\Service\LockService;
 use Symfony\Component\HttpFoundation\IpUtils;
 
 /**
@@ -114,9 +111,8 @@ abstract class AgentModuleFrontController extends \ModuleFrontController
         $shopMode = \Configuration::get('MONEI_PRODUCTION_MODE') ? 'live' : 'test';
         $mode = $registration->isRegistered($shopMode) ? $shopMode : null;
 
-        $moneiService = \Monei::getService('service.monei');
-        $store = new AgentAttemptStore($this->context, [$moneiService, 'createMoneiOrderId']);
-        $orders = new AgentOrder(new PrestaShopAgentShop($this->context, $store, $moneiService, new LockService()), $store, 'time');
+        $shop = $this->module->agentShop();
+        $orders = new AgentOrder($shop, $shop->store(), 'time');
 
         return $this->requestType() === 'agent.quote' ? $orders->quote($data, $mode) : $orders->submit($data, $mode);
     }

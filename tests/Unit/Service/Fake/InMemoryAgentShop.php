@@ -38,6 +38,8 @@ final class InMemoryAgentShop implements AgentShopInterface, AgentAttemptStoreIn
     ];
     /** @var array<string, bool> */
     public $methods = ['card' => true, 'bizum' => true];
+    /** @var array[] Messages the shop's own pricing adds to every quote */
+    public $quoteMessages = [];
     /** @var int Added to the create amount, as a final recompute can change it */
     public $buildDelta = 0;
     /** @var \Exception|null Thrown by the next buildPayment */
@@ -274,7 +276,7 @@ final class InMemoryAgentShop implements AgentShopInterface, AgentAttemptStoreIn
     private function quoteOf(array $request): ?array
     {
         $lines = [];
-        $messages = [];
+        $messages = $this->quoteMessages;
         $isPhysical = false;
         $total = 0;
         foreach ($request['lines'] as $line) {

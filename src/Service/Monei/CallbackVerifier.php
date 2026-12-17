@@ -6,6 +6,7 @@ use Monei\ApiException;
 use Monei\Model\Payment;
 use Monei\ObjectSerializer;
 use PsMonei\Repository\ConfigurationStoreInterface;
+use PsMonei\Service\Agent\AgentOrder;
 
 /**
  * Decides which payment a MONEI callback may process.
@@ -44,6 +45,7 @@ final class CallbackVerifier
     private const FORWARD = [
         '' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
         'PENDING' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
+        'PENDING_PROCESSING' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
         'EXPIRED' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
         'FAILED' => ['AUTHORIZED', 'SUCCEEDED', 'CANCELED'],
         'CANCELED' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED'],
@@ -266,10 +268,8 @@ final class CallbackVerifier
      */
     private function mayOwn(array $agent, $attempt, string $paymentId): bool
     {
-        if (is_string($attempt) && preg_match('/^[0-9]+\z/', $attempt)) {
-            $attempt = (int) $attempt;
-        }
-        $row = is_int($attempt) ? ($agent['attempts'][$attempt] ?? null) : null;
+        $attempt = AgentOrder::attemptNumber($attempt);
+        $row = $attempt === null ? null : ($agent['attempts'][$attempt] ?? null);
         if ($row === null) {
             return false;
         }

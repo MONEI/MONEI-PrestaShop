@@ -113,6 +113,9 @@ const profileStatus = async (request, url) =>
 
 test.describe('settings: sell through AI agents', () => {
     let configTable;
+    // Set only when no shop was registered: afterAll runs also when beforeAll fails,
+    // and must not disable an AgentShop this spec did not register.
+    let isCleanStart = false;
 
     test.beforeAll(() => {
         configTable = snapshotConfig(CONFIG);
@@ -130,9 +133,13 @@ test.describe('settings: sell through AI agents', () => {
                 "SELECT COUNT(*) FROM ps_configuration WHERE name LIKE 'MONEI\\_AGENT\\_%' AND name <> 'MONEI_AGENT_AVAILABILITY' AND IFNULL(value, '') NOT IN ('', '0');"
             )
         ).toBe('0');
+        isCleanStart = true;
     });
 
     test.afterAll(() => {
+        if (!isCleanStart) {
+            return;
+        }
         for (const shop of [1, 2]) {
             deregister(shop);
         }
