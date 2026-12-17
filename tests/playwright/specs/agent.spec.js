@@ -415,6 +415,7 @@ const CONFIG = [
     'MONEI_ALLOW_BIZUM',
     'MONEI_PRODUCTION_MODE',
     'PS_CURRENCY_DEFAULT',
+    'PS_GUEST_CHECKOUT_ENABLED',
     'PS_SHOP_ENABLE',
     'PS_MAINTENANCE_IP',
     'PS_REWRITING_SETTINGS',
@@ -1496,6 +1497,37 @@ test.describe('agent seller: quote and order routes', () => {
                 expect(replay.body.orderUrl).toContain('guest-tracking');
             } finally {
                 dropCartRules(rules);
+            }
+        });
+
+        test('guest checkout off: the checkout still gets a guest and its order is paid', async ({
+            request,
+        }) => {
+            // Bug caught: Customer::add() refuses a guest while guest checkout is off,
+            // the checkout is stored with customer 0, and its paid order is never made.
+            const rows = snapshotConfig(['PS_GUEST_CHECKOUT_ENABLED']);
+            setEverywhere('PS_GUEST_CHECKOUT_ENABLED', '0');
+            try {
+                const id = newCheckoutId();
+                const args = {
+                    id,
+                    lines: [{ id: '6', quantity: 1 }],
+                    address: MADRID,
+                    selected: CARRIER,
+                };
+                const attempt = await createAttempt(request, args);
+                expect(
+                    mysql(
+                        `SELECT c.is_guest FROM ps_monei2_agent_checkout ac JOIN ps_customer c ON c.id_customer = ac.id_customer WHERE ac.checkout_id = '${id}';`
+                    )
+                ).toBe('1');
+                expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(200);
+
+                const placed = orderOfCart(attempt.idCart);
+                expect(placed).toMatchObject({ state: 2, total: attempt.total });
+                expect(isPaid(placed.idOrder)).toBe(true);
+            } finally {
+                restoreConfig(['PS_GUEST_CHECKOUT_ENABLED'], rows);
             }
         });
 

@@ -100,7 +100,7 @@ final class AgentRegistration
 
     public function isEnabled(): bool
     {
-        return $this->get(self::ENABLED) === '1';
+        return $this->getOwn(self::ENABLED) === '1';
     }
 
     /**
@@ -108,7 +108,7 @@ final class AgentRegistration
      */
     public function state(string $mode): array
     {
-        $state = json_decode($this->get(self::REGISTRATION[$mode]), true);
+        $state = json_decode($this->getOwn(self::REGISTRATION[$mode]), true);
 
         return is_array($state) ? $state : [];
     }
@@ -425,11 +425,17 @@ final class AgentRegistration
                 if ($isWanted && $needsRestore && self::isRetryableStatus($current['httpStatus'] ?? 0)) {
                     return 'restore';
                 }
-                if (!$enabled && $isWanted && $isOwnGeneration && !$isKeyChanged && $isPossiblyApplied) {
+                if (!$enabled && $isWanted && $isPossiblyApplied) {
                     // A disable of another mode answered after the toggle came back on:
-                    // register that mode again when the shop switches to it.
-                    unset($state['pending'], $state['httpStatus']);
-                    $this->saveState($name, ['enabled' => false] + $state);
+                    // register that mode again when the shop switches to it. The disable
+                    // may also have reached MONEI after a newer registration of the mode,
+                    // so that one is marked too, and an enable still in flight cannot
+                    // publish over the mark.
+                    $marked = $isOwnGeneration && !$isKeyChanged ? $state : $current;
+                    if (!isset($marked['httpStatus']) || self::isRetryableStatus($marked['httpStatus'])) {
+                        unset($marked['pending'], $marked['httpStatus'], $marked['generation']);
+                        $this->saveState($name, ['enabled' => false] + $marked);
+                    }
 
                     return 'superseded';
                 }
@@ -498,6 +504,15 @@ final class AgentRegistration
     private function get(string $key): string
     {
         return $this->store->get($key, $this->idShopGroup, $this->idShop);
+    }
+
+    /**
+     * The toggle and the registrations are a shop's own: a shop that inherits them
+     * never opted in, and a write with them would act on another shop's AgentShop.
+     */
+    private function getOwn(string $key): string
+    {
+        return $this->store->getOwn($key, $this->idShopGroup, $this->idShop);
     }
 
     private function set(string $key, string $value): void

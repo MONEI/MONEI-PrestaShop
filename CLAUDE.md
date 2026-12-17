@@ -237,7 +237,8 @@ $paymentService = Monei::getService('monei.service.payment');
 - Carts: each checkout has one guest customer, one quote cart and one order
   cart. The quote rewrites the quote cart and removes its lines afterwards. The
   first order binds the order cart; every attempt reuses it, so `orderRef` stays
-  the same. The visitor's cart and cookie are never touched.
+  the same. The visitor's cart and cookie are never touched. The guest is made
+  even with guest checkout off (`Customer::add()` refuses one then).
 - Automatic (code-less) cart rules are priced in: core re-adds them in
   `validateOrder`. `AgentQuoteMath` folds the discount into the line amounts.
 - Agent payments are always SALE, whatever `MONEI_PAYMENT_ACTION` says.
@@ -259,6 +260,10 @@ $paymentService = Monei::getService('monei.service.payment');
   no key). A failed registration is retried only on a back-office page load, at
   most once a minute per shop: there is no cron. A reconnect re-registers before
   the Apple Pay early return.
+- ⚠️ A shop reads the toggle and its registrations at its own scope
+  (`ConfigurationStore::getOwn`): an inherited row is "not registered", so a
+  subshop never disables another shop's AgentShop. The default shop also owns the
+  rows of no shop, which a single-store install wrote before multistore.
 - ⚠️ No agent sends a DNI. An agent address in a country that needs an ID number
   is saved as `AddressWithoutIdNumber`, and the order gets a note for staff.
   Modules hooked on `actionObjectAddress*` see `actionObjectAddressWithoutIdNumber*`

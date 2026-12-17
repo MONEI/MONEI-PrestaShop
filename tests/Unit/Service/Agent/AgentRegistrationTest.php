@@ -461,6 +461,40 @@ class AgentRegistrationTest extends TestCase
         $this->assertTrue($this->registration->isRegistered('live'));
     }
 
+    public function testALateDisableOfTheOtherModeAlsoMarksItsNewerRegistration(): void
+    {
+        // Bug caught: the live disable answers after a reconnect registered live with a
+        // new key, so MONEI has live off while the shop reads it registered, and the
+        // switch to live sends nothing.
+        $this->responses = [
+            self::response(200, true),
+            self::response(200, true),
+            self::response(200),
+            function () {
+                $this->registration->saveToggle(true);
+                $this->setShopValue('MONEI_API_KEY', 'mk_live_new');
+                $this->registration->afterSwitch('live');
+
+                return self::response(200);
+            },
+            self::response(200, true),
+            self::response(200, true),
+            self::response(200, true),
+        ];
+        $this->registration->saveToggle(true);
+        $this->registration->afterSwitch('live');
+        $this->registration->saveToggle(false);
+        $this->assertCount(6, $this->requests);
+        $this->assertPut(5, 'mk_live_new', true);
+
+        $this->setShopValue('MONEI_PRODUCTION_MODE', '1');
+        $this->registration->modeChanged('live');
+
+        $this->assertCount(7, $this->requests);
+        $this->assertPut(6, 'mk_live_new', true);
+        $this->assertTrue($this->registration->isRegistered('live'));
+    }
+
     public function testDisconnectCannotRestoreASecretFromALateEnableResponse(): void
     {
         // Bug caught: a disconnected shop keeps verifying agent calls.
@@ -552,6 +586,35 @@ class AgentRegistrationTest extends TestCase
         $sibling = $this->registration(self::GROUP, 3);
         $this->assertFalse($sibling->isEnabled());
         $this->assertSame([], $sibling->state('test'));
+    }
+
+    public function testOnlyTheDefaultShopOwnsTheRegistrationOfASingleStoreInstallation(): void
+    {
+        // Bug caught: after multistore is turned on, a shop that inherits the
+        // single-store registration disables the default shop's AgentShop when it turns
+        // agent sales off, or registers itself on a back-office load without opting in.
+        $this->store->set('MONEI_AGENT_ENABLED', '1', 0, 0);
+        $this->store->set('MONEI_AGENT_REGISTRATION_TEST', (string) json_encode([
+            'agentShopId' => self::SHOP,
+            'profileUrl' => 'https://api.monei.com/v1/agent-shops/' . self::SHOP . '/profile',
+            'enabled' => true,
+            'installPrefix' => '/shop/path',
+            'signingSecret' => self::SECRET,
+        ]), 0, 0);
+        $this->store->set('MONEI_TEST_API_KEY', 'mk_test_default', 0, 0);
+
+        $this->assertFalse($this->registration->isEnabled());
+        $this->assertFalse($this->registration->isRegistered('test'));
+        $this->registration->saveToggle(false);
+        $this->assertFalse($this->registration->retry());
+        $this->assertSame([], $this->requests);
+
+        $default = $this->registration(self::GROUP, $this->store->idDefaultShop);
+        $this->assertTrue($default->isRegistered('test'));
+        $this->responses = [self::response(200)];
+        $default->saveToggle(false);
+        $this->assertCount(1, $this->requests);
+        $this->assertPut(0, 'mk_test_default', false);
     }
 
     /**

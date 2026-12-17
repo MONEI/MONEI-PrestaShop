@@ -208,7 +208,19 @@ class AgentAttemptStore implements AgentAttemptStoreInterface
         $customer->id_shop_group = (int) $this->context->shop->id_shop_group;
         $customer->id_lang = (int) $this->context->language->id;
         $customer->passwd = \Tools::hash(\Tools::passwdGen());
-        $customer->add();
+        // Customer::add() refuses a guest while guest checkout is off; an agent
+        // checkout needs one all the same. Set for this request only.
+        $isGuestCheckoutEnabled = \Configuration::get('PS_GUEST_CHECKOUT_ENABLED');
+        \Configuration::set('PS_GUEST_CHECKOUT_ENABLED', '1');
+
+        try {
+            $isAdded = $customer->add();
+        } finally {
+            \Configuration::set('PS_GUEST_CHECKOUT_ENABLED', $isGuestCheckoutEnabled);
+        }
+        if (!$isAdded || !$customer->id) {
+            throw new \RuntimeException('The agent checkout guest was not created');
+        }
 
         return $customer;
     }
