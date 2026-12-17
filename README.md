@@ -24,6 +24,7 @@ Accept payments through [MONEI](https://monei.com) in your PrestaShop store with
 - [Module Structure](#module-structure)
 - [Configuration](#configuration)
   - [Connect with MONEI](#connect-with-monei)
+  - [Sell through AI agents](#sell-through-ai-agents)
 - [Troubleshooting](#troubleshooting)
 - [Documentation](#documentation)
 
@@ -50,6 +51,8 @@ Experience the module in action: [PrestaShop Demo Store](https://prestashop-demo
   default; enable it under **Express Checkout** and choose where it appears
 - Split card fields — optional separate inputs for card number, expiry and CVC;
   the single line field stays the default
+- Sell through AI agents — AI agents quote and order your products through MONEI,
+  and an OpenAI product feed lists them. Off by default; set per shop
 - Automatic capture of pre-authorized payments when an order reaches a status you
   choose, from any source: the back office, a shipping module, a scheduled task or
   the API
@@ -310,6 +313,30 @@ or set it in the PHP environment:
 ```php
 define('MONEI_CONNECT_BASE_URL', 'https://oauth.example.dev');
 ```
+
+### Sell through AI agents
+
+From 2.4.0, AI agents can quote and order the products of your shop through
+MONEI. Your shop stays the source of products, prices, tax, shipping and stock.
+Agent payments are always charged at once, also when you use pre-authorization.
+
+1. **Reconnect**: agent sales need the key that **Connect with MONEI** gives. A
+   shop with manual keys sees a prompt to reconnect.
+2. **Turn it on**: on the **Settings** tab, set **Sell through AI agents** to
+   Enabled and save. The switch shows only when MONEI offers agent sales. It is
+   set per shop: in a multistore back office, select one shop first.
+3. **Feed URL**: after the save, the settings page shows the **Agent shop
+   profile** link and the **OpenAI product feed** URL. With friendly URLs off,
+   the feed URL contains `index.php/`.
+
+- Agents can pay in EUR, USD, GBP, CHF, SEK, DKK and PLN. A shop in another
+  currency gets no agent orders, and its feed is empty.
+- Your web server must send the feed URL, which ends in `.gz`, to PrestaShop.
+  A rule that serves every `.gz` file as a static file answers 404.
+- Agents send no identification number. In a country that needs one (Spain, in
+  stock PrestaShop data), the agent order is still placed, with an order note
+  that asks you to get the number from the buyer if you need it.
+- A failed registration is retried when you open the back office.
 
 ## Developer Hooks
 
