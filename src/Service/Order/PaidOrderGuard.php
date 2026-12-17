@@ -14,6 +14,9 @@ namespace PsMonei\Service\Order;
  */
 final class PaidOrderGuard
 {
+    /** PAID_OUT follows SUCCEEDED, and is the only success callback when that one was lost. */
+    public const SUCCESS_STATUSES = ['SUCCEEDED', 'PAID_OUT'];
+
     /**
      * @param bool $isOrderPaid the order has reached a paid state, read inside the lock
      * @param string $status the MONEI status of the payment
@@ -28,7 +31,6 @@ final class PaidOrderGuard
             return 'apply';
         }
 
-        // PAID_OUT follows SUCCEEDED, and is the only success callback when that one was lost.
-        return in_array($status, ['SUCCEEDED', 'PAID_OUT'], true) ? 'flag' : 'ignore';
+        return in_array($status, self::SUCCESS_STATUSES, true) ? 'flag' : 'ignore';
     }
 }

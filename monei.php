@@ -20,6 +20,7 @@ use PsMonei\Service\Monei\CustomerService;
 use PsMonei\Service\Monei\GdprPayload;
 use PsMonei\Service\Monei\MoneiClientFactory;
 use PsMonei\Service\Monei\MoneiService;
+use PsMonei\Service\Order\PaidOrderGuard;
 
 if (!defined('_PS_VERSION_')) {
     exit;
@@ -668,6 +669,7 @@ class Monei extends PaymentModule
                 $isAgentShopDisabled = $this->agentRegistration(...$scope)->deregisterAll();
             } catch (Throwable $e) {
                 $isAgentShopDisabled = false;
+                Monei::logError('[MONEI] Uninstall (shop ' . $scope[1] . '): ' . $e->getMessage());
             }
             if (!$isAgentShopDisabled) {
                 Monei::logError('[MONEI] Uninstall (shop ' . $scope[1] . '): ' . $this->agentDisableWarning());
@@ -1084,8 +1086,8 @@ class Monei extends PaymentModule
         $connect = $this->connectService();
         $scope = $this->shopScope();
         $keysBefore = $connect->apiKeys(...$scope);
-        $agentShop = $this->agentRegistration(...$scope);
-        $modeBefore = $agentShop->mode();
+        $registration = $this->agentRegistration(...$scope);
+        $modeBefore = $registration->mode();
 
         foreach (array_keys($form_values) as $key) {
             // For validated payment methods, use the validated value
@@ -1111,16 +1113,16 @@ class Monei extends PaymentModule
         }
 
         // A cached "not available" or outage must not outlive the merchant's save.
-        $agentShop->clearAvailability();
+        $registration->clearAvailability();
         $keysAfter = $connect->apiKeys(...$scope);
         foreach ($keysBefore as $mode => $oldKey) {
-            if (strpos($oldKey, 'mk_') === 0 && $oldKey !== $keysAfter[$mode] && !$agentShop->retireMode($mode, $oldKey)) {
+            if (strpos($oldKey, 'mk_') === 0 && $oldKey !== $keysAfter[$mode] && !$registration->retireMode($mode, $oldKey)) {
                 $this->warning[] = $this->agentDisableWarning();
             }
         }
         $connect->forgetSecretsOfChangedKeys($keysBefore, ...$scope);
         if ($which === 1) {
-            $this->saveAgentShop($agentShop, $modeBefore, $areKeysStale);
+            $this->saveAgentRegistration($registration, $modeBefore, $areKeysStale);
         }
 
         // Check if Apple Pay was just enabled
@@ -1406,6 +1408,8 @@ class Monei extends PaymentModule
                         'allow_redirects' => false,
                     ]);
                 } catch (Throwable $e) {
+                    Monei::logError('[MONEI] Agent shop API call failed: ' . $e->getMessage());
+
                     return ['status' => 0, 'body' => []];
                 }
                 $body = json_decode((string) $response->getBody(), true);
@@ -1487,11 +1491,11 @@ class Monei extends PaymentModule
      * The "Sell through AI agents" part of a General settings save. The toggle is
      * saved only through AgentRegistration, never by the generic save loop.
      */
-    private function saveAgentShop(AgentRegistration $agentShop, string $modeBefore, bool $areKeysStale): void
+    private function saveAgentRegistration(AgentRegistration $registration, string $modeBefore, bool $areKeysStale): void
     {
         try {
-            if ($agentShop->mode() !== $modeBefore) {
-                $agentShop->modeChanged($agentShop->mode());
+            if ($registration->mode() !== $modeBefore) {
+                $registration->modeChanged($registration->mode());
             }
 
             // The field is rendered only while MONEI offers agent sales; a save without it changes nothing.
@@ -1500,7 +1504,7 @@ class Monei extends PaymentModule
             }
             $isWanted = (bool) Tools::getValue('MONEI_AGENT_ENABLED');
             if (Shop::isFeatureActive() && Shop::getContext() !== Shop::CONTEXT_SHOP) {
-                if ($isWanted !== $agentShop->isEnabled()) {
+                if ($isWanted !== $registration->isEnabled()) {
                     $this->warning[] = $this->l('Select one shop to change AI agent sales. They are set per shop.');
                 }
 
@@ -1510,7 +1514,7 @@ class Monei extends PaymentModule
             if ($areKeysStale && $isWanted) {
                 return;
             }
-            if ($isWanted && !$agentShop->isEnabled()) {
+            if ($isWanted && !$registration->isEnabled()) {
                 [$idShopGroup, $idShop] = $this->shopScope();
                 $problem = AgentOrder::canNestLocks((string) Db::getInstance()->getVersion()) ? null : $this->l('AI agent sales need MySQL 5.7.5 or later, or MariaDB 10.0.2 or later.');
                 $problem = $problem ?? $this->agentOrderStateProblem(
@@ -1523,7 +1527,7 @@ class Monei extends PaymentModule
                     return;
                 }
             }
-            if (!$agentShop->saveToggle($isWanted)) {
+            if (!$registration->saveToggle($isWanted)) {
                 $this->warning[] = $this->l('AI agent sales could not be turned on: MONEI does not offer them now. Try again later.');
             }
         } catch (Throwable $e) {
@@ -1545,9 +1549,9 @@ class Monei extends PaymentModule
     private function agentNotices(): string
     {
         [$idShopGroup, $idShop] = $this->shopScope();
-        $agentShop = $this->agentRegistration($idShopGroup, $idShop);
+        $registration = $this->agentRegistration($idShopGroup, $idShop);
         $html = '';
-        if ($agentShop->takeDisableWarning()) {
+        if ($registration->takeDisableWarning()) {
             $html .= $this->displayError($this->agentDisableWarning());
         }
         $errors = [
@@ -1555,19 +1559,19 @@ class Monei extends PaymentModule
             'otherAccount' => $this->l('This storefront is registered to another MONEI account. Contact MONEI support.'),
             'failed' => $this->l('MONEI could not update the agent shop registration.'),
         ];
-        foreach ($agentShop->errors() as $code) {
+        foreach ($registration->errors() as $code) {
             $html .= $this->displayError($errors[$code]);
         }
-        if (!$agentShop->isAvailable()) {
+        if (!$registration->isAvailable()) {
             return $html;
         }
-        if ($agentShop->needsReconnect()) {
+        if ($registration->needsReconnect()) {
             $html .= $this->displayWarning($this->l('Reconnect with MONEI to sell through AI agents. Agent sales need the key that Connect with MONEI gives.'));
         }
-        $mode = $agentShop->mode();
-        if ($agentShop->isRegistered($mode)) {
+        $mode = $registration->mode();
+        if ($registration->isRegistered($mode)) {
             $html .= $this->displayInformation(
-                '<a id="monei-agent-profile" href="' . htmlspecialchars((string) $agentShop->state($mode)['profileUrl'], ENT_QUOTES, 'UTF-8') . '" target="_blank" rel="noopener">'
+                '<a id="monei-agent-profile" href="' . htmlspecialchars((string) $registration->state($mode)['profileUrl'], ENT_QUOTES, 'UTF-8') . '" target="_blank" rel="noopener">'
                 . $this->l('Agent shop profile') . '</a><br>'
                 . $this->l('OpenAI product feed:') . ' <code id="monei-agent-feed">' . htmlspecialchars($this->agentFeedUrl($idShop), ENT_QUOTES, 'UTF-8') . '</code>'
             );
@@ -1762,10 +1766,10 @@ class Monei extends PaymentModule
      */
     public function afterConnectSwitch(array $switched, array $scope): void
     {
-        $agentShop = $this->agentRegistration($scope['idShopGroup'], $scope['idShop']);
+        $registration = $this->agentRegistration($scope['idShopGroup'], $scope['idShop']);
         foreach (array_keys($switched) as $mode) {
             try {
-                $agentShop->afterSwitch($mode);
+                $registration->afterSwitch($mode);
             } catch (Throwable $e) {
                 // The new key works: an agent registration error keeps the switch.
                 Monei::logError('[MONEI] Agent shop registration after connect failed (' . $mode . '): ' . $e->getMessage());
@@ -1774,7 +1778,7 @@ class Monei extends PaymentModule
 
         try {
             // ConnectService::swap may also have switched the shop to test mode.
-            $agentShop->modeChanged($agentShop->mode());
+            $registration->modeChanged($registration->mode());
         } catch (Throwable $e) {
             Monei::logError('[MONEI] Agent shop registration after connect failed: ' . $e->getMessage());
         }
@@ -3406,7 +3410,7 @@ class Monei extends PaymentModule
         $remainingAmount = $authorizedAmount / 100; // Convert to currency units
 
         // Check if there have been any partial captures
-        if ($monei2PaymentEntity->getIsCaptured() && in_array($monei2PaymentEntity->getStatus(), ['SUCCEEDED', 'PAID_OUT'], true)) {
+        if ($monei2PaymentEntity->getIsCaptured() && in_array($monei2PaymentEntity->getStatus(), PaidOrderGuard::SUCCESS_STATUSES, true)) {
             // If payment is marked as captured and succeeded, it's fully captured
             $capturedAmount = $authorizedAmount;
             $remainingAmount = 0;

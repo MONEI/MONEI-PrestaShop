@@ -30,6 +30,17 @@ class AgentAttemptStore implements AgentAttemptStoreInterface
     }
 
     /**
+     * Whether the cart is the order cart of an agent checkout.
+     */
+    public static function isOrderCart(int $idCart): bool
+    {
+        return (bool) \Db::getInstance()->getValue(
+            'SELECT 1 FROM `' . _DB_PREFIX_ . 'monei2_agent_checkout` WHERE `id_cart` = ' . $idCart,
+            false
+        );
+    }
+
+    /**
      * @return array|null the interface shape, plus idCustomer, idQuoteCart and idShop
      */
     public function checkout(string $checkoutId): ?array

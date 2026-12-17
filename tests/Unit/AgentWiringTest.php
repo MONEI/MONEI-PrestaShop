@@ -58,9 +58,9 @@ class AgentWiringTest extends TestCase
     {
         $switch = $this->method('afterConnectSwitch');
 
-        $this->assertStringContainsString('$agentShop=$this->agentRegistration($scope[\'idShopGroup\'],$scope[\'idShop\']);', $switch);
-        $this->assertBefore('$agentShop->afterSwitch($mode);', 'Configuration::get(\'MONEI_ALLOW_APPLE\'', $switch, 'register before the Apple Pay return');
-        $this->assertBefore('$agentShop->modeChanged($agentShop->mode());', 'Configuration::get(\'MONEI_ALLOW_APPLE\'', $switch, 'mode written by the swap');
+        $this->assertStringContainsString('$registration=$this->agentRegistration($scope[\'idShopGroup\'],$scope[\'idShop\']);', $switch);
+        $this->assertBefore('$registration->afterSwitch($mode);', 'Configuration::get(\'MONEI_ALLOW_APPLE\'', $switch, 'register before the Apple Pay return');
+        $this->assertBefore('$registration->modeChanged($registration->mode());', 'Configuration::get(\'MONEI_ALLOW_APPLE\'', $switch, 'mode written by the swap');
     }
 
     /**
@@ -106,8 +106,8 @@ class AgentWiringTest extends TestCase
         $this->assertSame(1, substr_count($this->code(self::MODULE), '->saveToggle('));
         $this->assertBefore(
             'if(!Tools::getIsset(\'MONEI_AGENT_ENABLED\')){return;}',
-            '$agentShop->saveToggle($isWanted)',
-            $this->method('saveAgentShop'),
+            '$registration->saveToggle($isWanted)',
+            $this->method('saveAgentRegistration'),
             'a save without the field leaves the toggle'
         );
     }
@@ -120,14 +120,14 @@ class AgentWiringTest extends TestCase
     public function testTheSettingsSaveRetiresChangedKeysAndRegistersAModeSwitch(): void
     {
         $save = $this->method('postProcess');
-        $toggle = $this->method('saveAgentShop');
+        $toggle = $this->method('saveAgentRegistration');
 
-        $this->assertBefore('$modeBefore=$agentShop->mode();', 'Configuration::updateValue($configKey,$value);', $save, 'mode read before the save');
-        $this->assertBefore('Configuration::updateValue($configKey,$value);', '$agentShop->clearAvailability();', $save, 'availability asked again after every save');
-        $this->assertStringContainsString('if(strpos($oldKey,\'mk_\')===0&&$oldKey!==$keysAfter[$mode]&&!$agentShop->retireMode($mode,$oldKey)){', $save);
+        $this->assertBefore('$modeBefore=$registration->mode();', 'Configuration::updateValue($configKey,$value);', $save, 'mode read before the save');
+        $this->assertBefore('Configuration::updateValue($configKey,$value);', '$registration->clearAvailability();', $save, 'availability asked again after every save');
+        $this->assertStringContainsString('if(strpos($oldKey,\'mk_\')===0&&$oldKey!==$keysAfter[$mode]&&!$registration->retireMode($mode,$oldKey)){', $save);
         $this->assertBefore('->retireMode($mode,$oldKey)', '$connect->forgetSecretsOfChangedKeys(', $save, 'retire next to the secret rule');
-        $this->assertStringContainsString('if($agentShop->mode()!==$modeBefore){$agentShop->modeChanged($agentShop->mode());}', $toggle);
-        $this->assertBefore('if(Shop::isFeatureActive()&&Shop::getContext()!==Shop::CONTEXT_SHOP){', '$agentShop->saveToggle(', $toggle, 'one shop only');
+        $this->assertStringContainsString('if($registration->mode()!==$modeBefore){$registration->modeChanged($registration->mode());}', $toggle);
+        $this->assertBefore('if(Shop::isFeatureActive()&&Shop::getContext()!==Shop::CONTEXT_SHOP){', '$registration->saveToggle(', $toggle, 'one shop only');
     }
 
     /**
@@ -138,10 +138,10 @@ class AgentWiringTest extends TestCase
      */
     public function testTheSaveChecksTheOrderStatesAndTheLocksWhileSalesAreOn(): void
     {
-        $toggle = $this->method('saveAgentShop');
-        $this->assertBefore('AgentOrder::canNestLocks((string)Db::getInstance()->getVersion())', '$agentShop->saveToggle(', $toggle, 'MySQL checked before turning on');
-        $this->assertBefore('$this->agentOrderStateProblem(', '$agentShop->saveToggle(', $toggle, 'states checked before turning on');
-        $this->assertBefore('if($problem!==null){$this->warning[]=$problem;return;}', '$agentShop->saveToggle(', $toggle, 'a problem refuses the toggle');
+        $toggle = $this->method('saveAgentRegistration');
+        $this->assertBefore('AgentOrder::canNestLocks((string)Db::getInstance()->getVersion())', '$registration->saveToggle(', $toggle, 'MySQL checked before turning on');
+        $this->assertBefore('$this->agentOrderStateProblem(', '$registration->saveToggle(', $toggle, 'states checked before turning on');
+        $this->assertBefore('if($problem!==null){$this->warning[]=$problem;return;}', '$registration->saveToggle(', $toggle, 'a problem refuses the toggle');
 
         $save = $this->method('postProcess');
         $status = substr($save, (int) strpos($save, 'case3:'), (int) strpos($save, 'case4:') - (int) strpos($save, 'case3:'));

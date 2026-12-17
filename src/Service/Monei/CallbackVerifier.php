@@ -275,7 +275,7 @@ final class CallbackVerifier
         }
 
         return $row['paymentId'] === $paymentId
-            || (in_array($row['state'], ['creating', 'unknown'], true) && $row['startedAt'] >= ($this->clock)() - self::AGENT_CLAIM_WINDOW);
+            || (in_array($row['state'], AgentOrder::OPEN_STATES, true) && $row['startedAt'] >= ($this->clock)() - self::AGENT_CLAIM_WINDOW);
     }
 
     /**

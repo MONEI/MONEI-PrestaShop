@@ -5,7 +5,7 @@ namespace PsMonei\Service\Agent;
 /**
  * One OpenAI product object of the agent product feed (shop contract v1.2, Product feed).
  */
-class AgentFeedRow
+final class AgentFeedRow
 {
     /**
      * @param array{itemId: string, title: string, description: string, brand: string, sellerName: string,

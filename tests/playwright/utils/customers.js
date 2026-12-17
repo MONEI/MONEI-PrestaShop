@@ -133,10 +133,6 @@ const latestPaymentOf = (email) => {
     return { idCart, idPayment, idShop };
 };
 
-/**
- * The MONEI orderId of a cart, spelled out from createMoneiOrderId (cart id, shop id
- * and cookie key), so a change to what the create sends fails here.
- */
 let offeredMethods;
 
 /**
@@ -183,6 +179,14 @@ const isCustomersApiReadable = () => {
 const CUSTOMERS_SKIP_REASON =
     'environmental: the stored test key is denied GET /customers (403), so the MONEI side cannot be read.';
 
+/**
+ * The MONEI orderId of a cart, spelled out from createMoneiOrderId (cart id, shop id
+ * and cookie key), so a change to what the create sends fails here.
+ *
+ * @param {number|string} idCart - the cart id
+ * @param {number|string} idShop - the shop id
+ * @return {string} The orderId
+ */
 const moneiOrderIdFor = (idCart, idShop) =>
     psEval(
         `echo strtoupper(substr(base_convert(sha1('${Number(idCart)}-${Number(idShop)}-' . _COOKIE_KEY_), 16, 36), 0, 9));`

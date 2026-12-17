@@ -13,6 +13,10 @@ if (!defined('_PS_VERSION_')) {
  * The file lives under the cache directory, never in ps_configuration (a TEXT
  * column). It is fresh for 60 s; while another request rebuilds it, a copy of up
  * to 5 minutes is served.
+ *
+ * It takes the PrestaShop adapter, not AgentShopInterface, on purpose: the feed
+ * and the payment callback are PrestaShop-side code, and only AgentOrder needs the
+ * port.
  */
 class AgentFeed
 {

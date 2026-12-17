@@ -108,7 +108,7 @@ abstract class AgentModuleFrontController extends \ModuleFrontController
             return ['status' => 400, 'body' => ['error' => 'request']];
         }
 
-        $shopMode = \Configuration::get('MONEI_PRODUCTION_MODE') ? 'live' : 'test';
+        $shopMode = $registration->mode();
         $mode = $registration->isRegistered($shopMode) ? $shopMode : null;
 
         $shop = $this->module->agentShop();

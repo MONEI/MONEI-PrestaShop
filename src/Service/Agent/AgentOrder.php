@@ -3,8 +3,8 @@
 namespace PsMonei\Service\Agent;
 
 use Monei\ApiException;
-use Monei\Model\Payment;
 use PsMonei\Exception\MoneiException;
+use PsMonei\Service\Order\PaidOrderGuard;
 
 /**
  * The agent.quote and agent.order state machine of shop contract v1.2, and the
@@ -23,6 +23,17 @@ use PsMonei\Exception\MoneiException;
  */
 final class AgentOrder
 {
+    /** rememberCallback() verdicts. */
+    public const VERDICT_IGNORE = 'ignore';
+    public const VERDICT_APPLY = 'apply';
+    public const VERDICT_HOLD = 'hold';
+    public const VERDICT_REVIEW = 'review';
+    public const VERDICT_CANCELLED = 'cancelled';
+    /** Attempt states whose create may still be running or whose outcome was lost. */
+    public const OPEN_STATES = ['creating', 'unknown'];
+    /** The LockService default wait. */
+    public const CALLBACK_LOCK_WAIT = 10;
+
     private const SUPPORTED_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'SEK', 'DKK', 'PLN'];
     /** A creating row answers in_flight for this long, then unknown. */
     private const CREATE_WINDOW = 40;
@@ -31,7 +42,7 @@ final class AgentOrder
     private const QUOTE_LOCK_WAIT = 1;
     private const ORDER_LOCK_WAIT = 4;
     private const SETTLED = ['FAILED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'PARTIALLY_REFUNDED'];
-    private const PAID = ['SUCCEEDED', 'AUTHORIZED', 'PAID_OUT'];
+    private const PAID = [...PaidOrderGuard::SUCCESS_STATUSES, 'AUTHORIZED'];
 
     /** @var AgentShopInterface */
     private $shop;
@@ -81,8 +92,8 @@ final class AgentOrder
     }
 
     /**
-     * The lines fingerprint of plan Decision 11: the sorted lines and the delivery
-     * option, so two carriers at one price give two fingerprints.
+     * The lines fingerprint of an attempt: the sorted lines and the delivery option,
+     * so two carriers at one price give two fingerprints.
      *
      * @param array<int, array{id: string, quantity: int}> $lines
      */
@@ -187,14 +198,14 @@ final class AgentOrder
         if ($checkout === null || $attempt === null || $checkout['idCart'] === null
             || ($checkout['mode'] === 'live') !== ($payment['livemode'] ?? null)
             || (string) ($metadata['cart_id'] ?? '') !== (string) $checkout['idCart']) {
-            return 'ignore';
+            return self::VERDICT_IGNORE;
         }
 
         $row = $this->store->find($checkoutId, $attempt);
         $storedPaymentId = $row['result']['paymentId'] ?? null;
         if ($row === null || $row['amount'] !== ($payment['amount'] ?? null) || $row['currency'] !== ($payment['currency'] ?? null)
             || ($storedPaymentId !== null && $storedPaymentId !== ($payment['id'] ?? null))) {
-            return 'ignore';
+            return self::VERDICT_IGNORE;
         }
 
         $verdict = $this->callbackVerdict($checkout, $row, $attempt, (string) ($payment['status'] ?? ''));
@@ -204,12 +215,12 @@ final class AgentOrder
             'currency' => $payment['currency'],
             'orderRef' => $checkout['orderRef'],
         ];
-        if ($verdict === 'hold') {
+        if ($verdict === self::VERDICT_HOLD) {
             // Its replay then answers this payment with orderPaid false.
             if (empty($row['result']['held'])) {
                 $this->store->finish($checkoutId, $attempt, 'finished', $result + ['held' => true], $row['state']);
             }
-        } elseif (in_array($row['state'], ['creating', 'unknown'], true)) {
+        } elseif (in_array($row['state'], self::OPEN_STATES, true)) {
             $this->store->finish($checkoutId, $attempt, 'finished', $result, $row['state']);
         }
 
@@ -218,25 +229,25 @@ final class AgentOrder
 
     private function callbackVerdict(array $checkout, array $row, int $attempt, string $status): string
     {
-        // PAID_OUT follows SUCCEEDED: the payout of a held payment stays held.
+        // A payout (PAID_OUT) of a held payment stays held.
         if (!in_array($status, self::PAID, true)) {
-            return 'apply';
+            return self::VERDICT_APPLY;
         }
 
         $order = $this->shop->findOrder($checkout['idCart']);
         if ($order !== null && $order['isPaid']) {
             // PaidOrderGuard flags a second success for a refund.
-            return 'apply';
+            return self::VERDICT_APPLY;
         }
         if ($order !== null && $order['isCancelled']) {
-            return 'cancelled';
+            return self::VERDICT_CANCELLED;
         }
 
         $attempts = $this->store->attempts($checkout['checkoutId']);
         $isLatest = max(array_column($attempts, 'attempt')) === $attempt;
         // v1.2: an earlier AUTHORIZED payment holds the order. SALE never authorizes.
         if (!$isLatest && $status === 'AUTHORIZED') {
-            return 'hold';
+            return self::VERDICT_HOLD;
         }
         $live = $this->shop->liveLines($checkout['idCart']);
         $liveHash = self::linesHash($live['lines'], $live['shippingMethod'], $live['shippingLabel']);
@@ -244,15 +255,15 @@ final class AgentOrder
         // the latest attempt: a later order call refused after its cart rebuild
         // leaves the cart with other lines and no newer attempt.
         if ($row['linesHash'] !== $liveHash) {
-            return 'hold';
+            return self::VERDICT_HOLD;
         }
         // The latest attempt's amount check is the order's own: a repriced cart
         // gives a held, unpaid order (test 16).
         if (!$isLatest && ($row['amount'] !== $live['amount'] || $row['currency'] !== $live['currency'])) {
-            return 'hold';
+            return self::VERDICT_HOLD;
         }
 
-        return $order !== null || self::hasHeldAttempt($attempts) ? 'review' : 'apply';
+        return $order !== null || self::hasHeldAttempt($attempts) ? self::VERDICT_REVIEW : self::VERDICT_APPLY;
     }
 
     /**
@@ -405,7 +416,7 @@ final class AgentOrder
     private function hasNoPayment(array $row): bool
     {
         $result = $row['result'] ?? [];
-        if (in_array($row['state'], ['creating', 'unknown'], true)) {
+        if (in_array($row['state'], self::OPEN_STATES, true)) {
             return ($result['sent'] ?? true) === false || $this->now() >= $row['startedAt'] + self::CLOSE_AFTER;
         }
 
@@ -420,7 +431,7 @@ final class AgentOrder
     private function openAttemptCode(array $row): ?string
     {
         $paymentId = $row['result']['paymentId'] ?? null;
-        if ($paymentId === null || in_array($row['state'], ['creating', 'unknown'], true)) {
+        if ($paymentId === null || in_array($row['state'], self::OPEN_STATES, true)) {
             return 'pending_processing';
         }
 

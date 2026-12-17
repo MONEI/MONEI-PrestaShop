@@ -382,7 +382,7 @@ final class AgentRegistration
         if ($operation === null) {
             return;
         }
-        list($state, $key, $secret) = $operation;
+        [$state, $key, $secret] = $operation;
         // MONEI cannot sign with an empty secret, so such an enable is refused locally.
         $result = $this->writeRegistration($state, $enabled && $secret === '' ? '' : $key, $enabled);
         $status = $result['status'];

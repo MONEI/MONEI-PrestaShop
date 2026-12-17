@@ -112,9 +112,10 @@ final class AgentQuoteMath
 
     /**
      * Take a discount off the amounts pro rata, with the remainder on the last
-     * positive amount, or on the amounts before it when the last cannot hold it
-     * (plan Decision 2). Nets carry the net discount and taxes its tax, so a line
-     * without tax keeps a tax of 0.
+     * positive amount, or on the amounts before it when the last cannot hold it.
+     * The quote carries no discount line: core re-adds automatic cart rules in
+     * validateOrder, so their discount is folded into the line amounts. Nets carry
+     * the net discount and taxes its tax, so a line without tax keeps a tax of 0.
      *
      * @param int[] $amounts
      *

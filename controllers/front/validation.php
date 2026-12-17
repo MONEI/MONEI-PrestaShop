@@ -116,8 +116,7 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
         $store = $shop->store();
         $orders = new AgentOrder($shop, $store, 'time');
 
-        // The LockService default wait.
-        return $shop->withLock(AgentOrder::callbackLockName($checkoutId), 10, function () use ($payment, $checkoutId, $store, $shop, $orders) {
+        return $shop->withLock(AgentOrder::callbackLockName($checkoutId), AgentOrder::CALLBACK_LOCK_WAIT, function () use ($payment, $checkoutId, $store, $shop, $orders) {
             $fields = [
                 'id' => $payment->getId(),
                 'amount' => $payment->getAmount(),
@@ -127,11 +126,12 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
                 'metadata' => (array) $payment->getMetadata(),
             ];
             // A retried callback gets the same verdict: the refund log and the note are written once.
-            $attempt = $store->find($checkoutId, (int) ($fields['metadata']['attempt'] ?? 0));
+            $number = AgentOrder::attemptNumber($fields['metadata']['attempt'] ?? null);
+            $attempt = $number === null ? null : $store->find($checkoutId, $number);
             $wasHeld = !empty($attempt['result']['held']);
 
             $verdict = $orders->rememberCallback($fields);
-            if ($verdict === 'ignore') {
+            if ($verdict === AgentOrder::VERDICT_IGNORE) {
                 Monei::logWarning('[MONEI] Agent webhook not applied: the payment does not match its checkout attempt [payment_id='
                     . $payment->getId() . ', checkout=' . $checkoutId . ']');
 
@@ -139,7 +139,7 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
             }
 
             $idCart = (int) $store->checkout($checkoutId)['idCart'];
-            if ($verdict === 'hold') {
+            if ($verdict === AgentOrder::VERDICT_HOLD) {
                 $this->holdAgentPayment($payment, $idCart, !$wasHeld);
 
                 return;

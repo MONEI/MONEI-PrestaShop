@@ -128,7 +128,7 @@ class PrestaShopAgentShop implements AgentShopInterface
     public function sendPayment(array $built): Payment
     {
         return $this->moneiService->sendAgentPayment($built['built'], function (callable $work) use ($built) {
-            if (!$this->withLock($built['lockName'], 10, $work)) {
+            if (!$this->withLock($built['lockName'], AgentOrder::CALLBACK_LOCK_WAIT, $work)) {
                 throw new \RuntimeException('The checkout lock was not taken');
             }
         });
