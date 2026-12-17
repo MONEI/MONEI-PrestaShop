@@ -1722,6 +1722,17 @@ test.describe('agent seller: quote and order routes', () => {
                     paymentId: early.id,
                     held: true,
                 });
+                // Bug caught: the payout of the held payment answers 400 (the status column
+                // refuses PAID_OUT), so MONEI retries it until it gives up.
+                expect((await callback(request, { ...early, status: 'PAID_OUT' })).status()).toBe(
+                    200
+                );
+                expect(orderOfCart(idCart)).toBeNull();
+                expect(
+                    mysql(
+                        `SELECT CONCAT(IFNULL(id_order, 0), ' ', status) FROM ps_monei2_payment WHERE id_payment = '${early.id}';`
+                    )
+                ).toBe('0 PAID_OUT');
                 expect(
                     mysql(
                         `SELECT COUNT(*) FROM ps_log WHERE message LIKE '%Agent payment held%payment_id=${early.id}%';`
@@ -1929,26 +1940,60 @@ test.describe('agent seller: quote and order routes', () => {
                 ).toBe('1');
             });
 
+            test('the payout of the paying payment, with its marker lost, keeps the order paid', async ({
+                request,
+            }) => {
+                // Bug caught: the status column refuses PAID_OUT, so the callback answers
+                // 400 and MONEI retries it until it gives up.
+                const before = orderOfCart(idCart);
+                mysql(
+                    `DELETE FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';`
+                );
+                try {
+                    expect(
+                        (await callback(request, { ...paying, status: 'PAID_OUT' })).status()
+                    ).toBe(200);
+                    expect(orderOfCart(idCart)).toEqual(before);
+                    expect(
+                        mysql(
+                            `SELECT status FROM ps_monei2_payment WHERE id_payment = '${paying.id}';`
+                        )
+                    ).toBe('PAID_OUT');
+                    expect(transactionIds()).toBe(paying.id);
+                } finally {
+                    mysql(
+                        `UPDATE ps_monei2_payment SET status = 'SUCCEEDED' WHERE id_payment = '${paying.id}';`
+                    );
+                }
+            });
+
             test('with no transaction id, the first succeeded payment row is the order payment', async ({
                 request,
             }) => {
                 // Bug caught: with two payment rows on the order, the fallback reads any of
-                // them, so the order's own payment is reported as a duplicate charge.
+                // them, so the order's own payment is reported as a duplicate charge. Also
+                // when the paying payment has been paid out since.
                 const before = orderOfCart(idCart);
                 // Sorts before any real id, and is saved later than the paying payment.
                 const later = '0'.repeat(40);
                 mysql(
                     `INSERT INTO ps_monei2_payment (id_payment, id_cart, id_order, amount, currency, status, date_add, date_upd)` +
                         ` VALUES ('${later}', ${idCart}, ${order.idOrder}, ${order.total}, 'EUR', 'SUCCEEDED', NOW() + INTERVAL 1 HOUR, NOW());` +
-                        ` DELETE FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';` +
                         ` UPDATE ps_order_payment SET transaction_id = '' WHERE order_reference = '${order.reference}';`
                 );
                 try {
-                    expect((await callback(request, paying)).status()).toBe(200);
-                    expect(orderOfCart(idCart)).toEqual(before);
+                    for (const stored of ['SUCCEEDED', 'PAID_OUT']) {
+                        mysql(
+                            `UPDATE ps_monei2_payment SET status = '${stored}' WHERE id_payment = '${paying.id}';` +
+                                ` DELETE FROM ps_monei2_order_payment WHERE id_order = ${order.idOrder} AND id_payment = '${paying.id}';`
+                        );
+                        expect((await callback(request, paying)).status(), stored).toBe(200);
+                        expect(orderOfCart(idCart), stored).toEqual(before);
+                    }
                 } finally {
                     mysql(
                         `DELETE FROM ps_monei2_payment WHERE id_payment = '${later}';` +
+                            ` UPDATE ps_monei2_payment SET status = 'SUCCEEDED' WHERE id_payment = '${paying.id}';` +
                             ` UPDATE ps_order_payment SET transaction_id = '${paying.id}' WHERE order_reference = '${order.reference}';`
                     );
                 }
@@ -1996,6 +2041,26 @@ test.describe('agent seller: quote and order routes', () => {
                         `UPDATE ps_orders SET module = 'monei' WHERE id_order = ${order.idOrder};`
                     );
                 }
+            });
+
+            test('a payout whose SUCCEEDED callback was lost pays a new order', async ({
+                request,
+            }) => {
+                // Bug caught: the payout makes an order in the failed state, and the row
+                // save then answers 400, so staff see a paid-out payment as failed.
+                const [payoutCart, total] = createOrdinaryCart();
+                const payout = {
+                    ...madeUpPayment({ amount: total, idCart: payoutCart }),
+                    status: 'PAID_OUT',
+                };
+                expect((await callback(request, payout)).status()).toBe(200);
+                const paid = orderOfCart(payoutCart);
+                expect([paid.state, isPaid(paid.idOrder)]).toEqual([2, true]);
+                expect(
+                    mysql(
+                        `SELECT CONCAT(id_order, ' ', status) FROM ps_monei2_payment WHERE id_payment = '${payout.id}';`
+                    )
+                ).toBe(`${paid.idOrder} PAID_OUT`);
             });
         });
 

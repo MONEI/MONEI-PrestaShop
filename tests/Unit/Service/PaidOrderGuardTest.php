@@ -30,6 +30,8 @@ class PaidOrderGuardTest extends TestCase
             'paid, AUTHORIZED of another payment' => [true, 'AUTHORIZED', false, 'ignore'],
             // Bug: a second success is silently kept, with no note to refund it.
             'paid, SUCCEEDED of another payment' => [true, 'SUCCEEDED', false, 'flag'],
+            // Bug: a second charge whose SUCCEEDED callback was lost is paid out with no note.
+            'paid, PAID_OUT of another payment' => [true, 'PAID_OUT', false, 'flag'],
             // Bug: the paying payment's retry after a crash is flagged for a refund.
             'paid, SUCCEEDED of the order payment' => [true, 'SUCCEEDED', true, 'apply'],
             // Bug: the guard blocks the failure of an unpaid order.

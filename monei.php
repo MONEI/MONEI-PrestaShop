@@ -3408,7 +3408,7 @@ class Monei extends PaymentModule
         $remainingAmount = $authorizedAmount / 100; // Convert to currency units
 
         // Check if there have been any partial captures
-        if ($monei2PaymentEntity->getIsCaptured() && $monei2PaymentEntity->getStatus() === 'SUCCEEDED') {
+        if ($monei2PaymentEntity->getIsCaptured() && in_array($monei2PaymentEntity->getStatus(), ['SUCCEEDED', 'PAID_OUT'], true)) {
             // If payment is marked as captured and succeeded, it's fully captured
             $capturedAmount = $authorizedAmount;
             $remainingAmount = 0;

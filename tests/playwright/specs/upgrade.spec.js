@@ -139,18 +139,36 @@ const feedHookShops = () =>
 
 const AGENT_CONFIG = "name LIKE 'MONEI\\_AGENT\\_%'";
 
+const STATUS_TABLES = ['ps_monei2_payment', 'ps_monei2_history'];
+const OLD_STATUSES =
+    "'PENDING','SUCCEEDED','FAILED','CANCELED','REFUNDED','PARTIALLY_REFUNDED','AUTHORIZED','EXPIRED','UNKNOWN'";
+
+const statusColumnType = (table) =>
+    mysql(
+        'SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ' +
+            `AND TABLE_NAME = '${table}' AND COLUMN_NAME = 'status';`
+    );
+
 test.describe('upgrade to 2.4.0', () => {
-    test('creates the agent tables, attaches the feed hook on every shop and leaves agent sales off', async () => {
-        // Rewind to the state a 2.3.3 merchant is in: no agent tables, no feed hook
-        // and no agent settings. Other specs leave agent rows; they are set aside in
-        // MySQL and put back.
+    test('creates the agent tables, attaches the feed hook on every shop, accepts PAID_OUT and leaves agent sales off', async () => {
+        // Rewind to the state a 2.3.3 merchant is in: no agent tables, no feed hook,
+        // no PAID_OUT status and no agent settings. Other specs leave agent rows and
+        // checkouts; they are set aside in MySQL and put back.
         mysql(
             `DROP TABLE IF EXISTS spec_agent_config; CREATE TABLE spec_agent_config AS SELECT * FROM ps_configuration WHERE ${AGENT_CONFIG};` +
-                ` DELETE FROM ps_configuration WHERE ${AGENT_CONFIG};`
+                ` DELETE FROM ps_configuration WHERE ${AGENT_CONFIG};` +
+                AGENT_TABLES.map(
+                    (table) =>
+                        ` DROP TABLE IF EXISTS spec_${table}; CREATE TABLE spec_${table} AS SELECT * FROM ${table};`
+                ).join('')
         );
         try {
             setInstalledVersion('2.3.3');
             AGENT_TABLES.forEach((table) => mysql(`DROP TABLE IF EXISTS ${table};`));
+            // Fails while a row holds PAID_OUT: such a store has already upgraded.
+            STATUS_TABLES.forEach((table) =>
+                mysql(`ALTER TABLE ${table} MODIFY status ENUM(${OLD_STATUSES}) DEFAULT 'PENDING';`)
+            );
             AGENT_TABLES.forEach((table) =>
                 expect(tableExists(table), `${table} should start dropped`).toBe(false)
             );
@@ -175,6 +193,13 @@ test.describe('upgrade to 2.4.0', () => {
                     "SELECT COUNT(*) FROM ps_module_shop ms JOIN ps_module m USING (id_module) WHERE m.name = 'monei' AND ms.id_shop = 2;"
                 )
             ).toBe('1');
+            // Bug caught: the column refuses PAID_OUT, so every save of a paid-out
+            // payment throws and its callback answers 400.
+            STATUS_TABLES.forEach((table) =>
+                expect(statusColumnType(table), `${table} should accept PAID_OUT`).toBe(
+                    `enum(${OLD_STATUSES},'PAID_OUT')`
+                )
+            );
             // A case-insensitive key would make ucs_a… and ucs_A… one checkout.
             AGENT_TABLES.forEach((table) =>
                 expect(checkoutIdKeyCollation(table), `${table} should key on ascii_bin`).toBe(
@@ -187,7 +212,11 @@ test.describe('upgrade to 2.4.0', () => {
             mysql('UPDATE ps_shop SET active = 1 WHERE id_shop = 2;');
             mysql(
                 `DELETE FROM ps_configuration WHERE ${AGENT_CONFIG}; INSERT INTO ps_configuration SELECT * FROM spec_agent_config;` +
-                    ' DROP TABLE spec_agent_config;'
+                    ' DROP TABLE spec_agent_config;' +
+                    AGENT_TABLES.map(
+                        (table) =>
+                            ` INSERT IGNORE INTO ${table} SELECT * FROM spec_${table}; DROP TABLE spec_${table};`
+                    ).join('')
             );
         }
     });

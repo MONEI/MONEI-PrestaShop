@@ -28,6 +28,7 @@ final class PaidOrderGuard
             return 'apply';
         }
 
-        return $status === 'SUCCEEDED' ? 'flag' : 'ignore';
+        // PAID_OUT follows SUCCEEDED, and is the only success callback when that one was lost.
+        return in_array($status, ['SUCCEEDED', 'PAID_OUT'], true) ? 'flag' : 'ignore';
     }
 }

@@ -212,6 +212,8 @@ class OrderService
             PaymentStatus::PARTIALLY_REFUNDED => 'MONEI_STATUS_PARTIALLY_REFUNDED',
             PaymentStatus::PENDING => 'MONEI_STATUS_PENDING',
             PaymentStatus::SUCCEEDED => 'MONEI_STATUS_SUCCEEDED',
+            // A payout follows SUCCEEDED; its callback may be the first one that arrives.
+            PaymentStatus::PAID_OUT => 'MONEI_STATUS_SUCCEEDED',
             PaymentStatus::AUTHORIZED => 'MONEI_STATUS_AUTHORIZED',
         ];
         $configKey = $statusMap[$moneiPaymentStatus] ?? 'MONEI_STATUS_FAILED';
@@ -320,7 +322,7 @@ class OrderService
 
     /**
      * The MONEI payment the order records: its order_payment transaction id, else the
-     * first succeeded (or since refunded) monei2_payment row linked to it. Null when
+     * first succeeded (or since paid out or refunded) monei2_payment row linked to it. Null when
      * it records none, as after a crash between setCurrentState and the transaction
      * id write.
      */
@@ -336,7 +338,7 @@ class OrderService
             // id_payment is a VARCHAR key, so date_add is the only insertion order.
             $paymentId = (string) $db->getValue(
                 'SELECT `id_payment` FROM `' . _DB_PREFIX_ . 'monei2_payment` WHERE `id_order` = ' . $idOrder
-                . ' AND `status` IN (\'SUCCEEDED\', \'REFUNDED\', \'PARTIALLY_REFUNDED\') ORDER BY `date_add` ASC, `id_payment` ASC',
+                . ' AND `status` IN (\'SUCCEEDED\', \'PAID_OUT\', \'REFUNDED\', \'PARTIALLY_REFUNDED\') ORDER BY `date_add` ASC, `id_payment` ASC',
                 false
             );
         }
