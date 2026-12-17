@@ -1,5 +1,6 @@
 const { expect } = require('@playwright/test');
 const { fixture } = require('./fixtures');
+const { latestPaymentOf, moneiOrderIdFor, moneiPayment } = require('./customers');
 
 /**
  * Products the specs shop with, recorded by the seed.
@@ -478,9 +479,15 @@ const payWithBizum = async (page, phone = BIZUM_PHONE) => {
  *
  * @param {import('@playwright/test').Page} page    - Page
  * @param {'Complete'|'Fail'}               outcome - Outcome to simulate
+ * @param {function(): boolean}             isDone  - When to stop; by default the
+ *                                                    order confirmation page
  * @return {Promise<boolean>} Whether a challenge was handled
  */
-const completeThreeDs = async (page, outcome = 'Complete') => {
+const completeThreeDs = async (
+    page,
+    outcome = 'Complete',
+    isDone = () => /order-confirmation/.test(page.url())
+) => {
     const deadline = Date.now() + 90000;
     let clicked = false;
 
@@ -491,7 +498,7 @@ const completeThreeDs = async (page, outcome = 'Complete') => {
     // actually leaves the challenge, and re-clicking an already accepted challenge
     // is harmless.
     while (Date.now() < deadline) {
-        if (/order-confirmation/.test(page.url())) {
+        if (isDone()) {
             return clicked;
         }
 
@@ -619,8 +626,51 @@ const payWithPayPal = async (page, account = PAYPAL.approve) => {
     await approveInPayPal(popup, account);
 };
 
+/**
+ * Check what the create sent for a checkout with ADDRESS, by fetching the payment.
+ *
+ * A fetched payment carries no callbackUrl, completeUrl or transactionType: the
+ * specs check those by behaviour (the order made by the webhook, the confirmation
+ * page, the AUTHORIZED or SUCCEEDED status).
+ *
+ * @param {string} email  - The buyer's email
+ * @param {number} amount - The cart total in minor units
+ * @return {Object} The fetched payment
+ */
+const expectCreatePayload = (email, amount) => {
+    const { idPayment, idCart, idShop } = latestPaymentOf(email);
+    expect(idPayment, `no MONEI payment row for ${email}`).not.toBe('');
+
+    const payment = moneiPayment(idPayment);
+    const contact = {
+        name: `${ADDRESS.firstName} ${ADDRESS.lastName}`,
+        email,
+        phone: ADDRESS.phone,
+    };
+    const details = {
+        ...contact,
+        address: {
+            country: 'ES',
+            city: ADDRESS.city,
+            line1: ADDRESS.address1,
+            zip: ADDRESS.postcode,
+        },
+    };
+
+    expect(payment.amount).toBe(amount);
+    expect(payment.currency).toBe('EUR');
+    expect(payment.customer).toEqual(contact);
+    expect(payment.billingDetails).toEqual(details);
+    expect(payment.shippingDetails).toEqual(details);
+    expect(String(payment.metadata.cart_id)).toBe(idCart);
+    expect(payment.orderId).toBe(moneiOrderIdFor(idCart, idShop));
+
+    return payment;
+};
+
 module.exports = {
     acceptConsents,
+    expectCreatePayload,
     BIZUM_PHONE,
     expectCardFieldsReady,
     approveInPayPal,

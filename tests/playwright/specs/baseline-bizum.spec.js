@@ -3,9 +3,11 @@ const {
     BIZUM_PHONE,
     COMPONENT_FRAME,
     acceptTerms,
+    expectCreatePayload,
     goToPaymentStep,
     selectPaymentOption,
 } = require('../utils/checkout');
+const { latestPaymentOf } = require('../utils/customers');
 
 /**
  * Bizum half of the pre-refactor regression net for Task 4.
@@ -44,7 +46,7 @@ test.describe('baseline: bizum', () => {
     });
 
     test('bizum opens its phone dialog and hands off to MONEI', async ({ page }) => {
-        await goToPaymentStep(page);
+        const email = await goToPaymentStep(page);
         await selectPaymentOption(page, /bizum/i);
         await acceptTerms(page);
 
@@ -69,5 +71,15 @@ test.describe('baseline: bizum', () => {
                 { timeout: 90000, message: 'bizum submission produced no response' }
             )
             .toBe(true);
+
+        // The module creates the payment only when the dialog hands it a token.
+        await expect
+            .poll(() => latestPaymentOf(email).idPayment, {
+                timeout: 60000,
+                message: 'the Bizum dialog handed the module no token, so no payment was created',
+            })
+            .not.toBe('');
+        // The mug, 11.90 with tax, with free shipping to Spain.
+        expectCreatePayload(email, 1190);
     });
 });

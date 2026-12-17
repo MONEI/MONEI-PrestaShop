@@ -29,6 +29,16 @@ class ArchitectureTest extends TestCase
         'src/Service/Monei/ConnectService.php',
         'src/Service/Monei/CallbackVerifier.php',
         'src/Repository/ConfigurationStoreInterface.php',
+        'src/Service/Agent/AgentSignature.php',
+        'src/Service/Agent/AgentRequest.php',
+        'src/Service/Agent/AgentRegistration.php',
+        'src/Service/Agent/AgentQuoteMath.php',
+        'src/Service/Agent/AgentAddress.php',
+        'src/Service/Agent/AgentOrder.php',
+        'src/Service/Agent/AgentShopInterface.php',
+        'src/Service/Agent/AgentAttemptStoreInterface.php',
+        'src/Service/Agent/AgentFeedRow.php',
+        'src/Service/Order/PaidOrderGuard.php',
     ];
 
     public function testPureClassesReferenceNoGuardedOrPrestaShopClass(): void

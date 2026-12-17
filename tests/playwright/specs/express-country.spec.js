@@ -1,6 +1,7 @@
 const { test, expect } = require('../utils/test');
 const { fixture } = require('../utils/fixtures');
-const { setConfig } = require('../utils/ps-cli');
+const { getConfig, setConfig } = require('../utils/ps-cli');
+const { isMethodOffered } = require('../utils/customers');
 
 const PRODUCT = fixture(
     'simpleProductPath',
@@ -26,15 +27,23 @@ const PRODUCT = fixture(
  * server's, not the sheet's.
  */
 test.describe('express checkout: countries needing an identification number', () => {
+    // The server guards hold for any wallet; createOrder refuses a method the MONEI
+    // account does not offer, so the rows post one it does.
+    const WALLET = isMethodOffered('paypal') ? 'paypal' : 'googlePay';
+    let allowGoogle;
+
     test.beforeAll(() => {
+        allowGoogle = getConfig('MONEI_ALLOW_GOOGLE');
         setConfig('MONEI_EXPRESS_ENABLED', '1');
         setConfig('MONEI_EXPRESS_LOCATIONS', 'product,cart,checkout');
         setConfig('MONEI_EXPRESS_METHODS', 'applePay,googlePay,paypal');
         setConfig('MONEI_ALLOW_PAYPAL', '1');
+        setConfig('MONEI_ALLOW_GOOGLE', '1');
     });
 
     test.afterAll(() => {
         setConfig('MONEI_EXPRESS_ENABLED', '');
+        setConfig('MONEI_ALLOW_GOOGLE', allowGoogle);
     });
 
     /**
@@ -79,7 +88,7 @@ test.describe('express checkout: countries needing an identification number', ()
             data: {
                 action: 'createOrder',
                 token,
-                paymentMethod: 'paypal',
+                paymentMethod: WALLET,
                 // The express cart is adopted only at createOrder, never at mount.
                 expressCartId: cart.expressCartId,
                 email: 'express-country-guard@example.com',
@@ -120,7 +129,7 @@ test.describe('express checkout: countries needing an identification number', ()
             data: {
                 action: 'createOrder',
                 token,
-                paymentMethod: 'paypal',
+                paymentMethod: WALLET,
                 expressCartId: cart.expressCartId,
                 email: 'express-country-ok@example.com',
                 shippingDetails: {

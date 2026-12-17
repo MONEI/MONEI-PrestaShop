@@ -85,6 +85,35 @@ class ConnectWiringTest extends TestCase
     }
 
     /**
+     * Bug: the agent callback wiring is removed or reordered while every pure test
+     * stays green: an agent payment settles outside its checkout lock, or unchecked
+     * against its attempt, or the paid-order guard runs after the order changed.
+     */
+    public function testAgentCallbacksSettleLockedAndCheckedAndPaidOrdersAreGuarded(): void
+    {
+        $this->assertStringContainsString(
+            'if($checkoutId===null){Monei::getService(\'service.order\')->createOrUpdateOrder($payment->getId(),false,$payment);}elseif(!$this->settleAgentPayment($payment,$checkoutId)){',
+            $this->method(self::VALIDATION, 'postProcess')
+        );
+        $agent = $this->method(self::VALIDATION, 'settleAgentPayment');
+        $this->assertBefore('$shop->withLock(AgentOrder::callbackLockName($checkoutId)', '$orders->rememberCallback(', $agent, 'the lock comes first');
+        $this->assertBefore('$orders->rememberCallback(', '->createOrUpdateOrder(', $agent, 'the attempt check comes before the order');
+        // The buyer's return (no verified payment) never settles an agent payment.
+        $order = $this->method('src/Service/Order/OrderService.php', 'createOrUpdateOrder');
+        $this->assertStringContainsString(
+            'if($verifiedPayment===null&&!empty(((array)$moneiPayment->getMetadata())[\'agentCheckoutId\'])){$this->refuseAgentReturn(',
+            $order
+        );
+        $this->assertBefore('$this->refuseAgentReturn(', 'PaidOrderGuard::decide(', $order, 'the return check comes before the order');
+        $this->assertBefore(
+            'PaidOrderGuard::decide(',
+            '$this->updateExistingOrder($order,',
+            $this->method('src/Service/Order/OrderService.php', 'createOrUpdateOrder'),
+            'the guard comes before the state change'
+        );
+    }
+
+    /**
      * Bug: a connected shop refuses a callback without MONEI-Signature (an account
      * whose v2 read failed sends none), or a manual shop stops refusing it.
      */
@@ -318,6 +347,25 @@ class ConnectWiringTest extends TestCase
         $this->assertBefore('$moneiPayment->setStatus($capturedPayment->getStatus());', '$this->moneiPaymentRepository->save($moneiPayment);', $this->method($service, 'capturePayment'), 'capture saves the row');
         $this->assertBefore('->payments->refund(', '$this->saveMoneiPayment($moneiPayment,$orderId,$employeeId);', $this->method($service, 'createRefund'), 'refund saves the row');
         $this->assertStringContainsString('$this->saveMoneiPayment($moneiPaymentResponse);', $this->method($service, 'createMoneiPayment'));
+    }
+
+    /**
+     * Bug: an agent create skips its row write, so the fetched callback refuses the
+     * payment, or a failed save loses a live payment. Bug: the save after a fast
+     * callback resets the row to id_order 0 and PENDING, so createRefund cannot find
+     * the payment. The check and the save run under the checkout lock the callback
+     * holds.
+     */
+    public function testTheAgentCreateSavesItsRowOnlyWhenNoCallbackDid(): void
+    {
+        $send = $this->method('src/Service/Monei/MoneiService.php', 'sendAgentPayment');
+
+        $this->assertBefore('$payment=$this->sendPaymentRequest($built);', 'try{', $send, 'the create runs outside the save try');
+        $this->assertStringContainsString(
+            'try{$withLock(function()use($payment){if($this->moneiPaymentRepository->findOneById($payment->getId())===null){$this->saveMoneiPayment($payment);}});}catch(\\Exception$ex){',
+            $send
+        );
+        $this->assertStringEndsWith('return$payment;}', $send);
     }
 
     /**

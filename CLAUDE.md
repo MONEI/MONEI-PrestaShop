@@ -39,6 +39,9 @@ init scripts as `www-data`, which cannot write `/etc/nginx` — so bring the sta
 up with `docker compose up -d --build`, and if the back office refuses to log
 in over the tunnel, that is the first thing to check.
 
+The agent specs need more setup (shop 2, Connect keys, the dev API): see
+"Agent seller specs" in `tests/playwright/README.md`.
+
 ### Cache Clearing (PrestaShop Flashlight)
 When using PrestaShop Flashlight Docker environment, clear cache after module changes:
 ```bash
@@ -99,6 +102,7 @@ Log locations:
 
 ### Key Directories
 - `/src`: Business logic with PSR-4 autoloading
+  - `Controller/`: Shared base front controllers (the agent routes)
   - `Entity/`: Database models extending PrestaShop's ObjectModel
   - `Repository/`: Data access layer (e.g., MoneiPaymentRepository)
   - `Service/`: Core services (MoneiService, OrderService, PaymentOptionService)
@@ -125,6 +129,13 @@ Tables (prefixed with `monei2_`):
 - `monei2_order_payment`: Links orders to payments
 - `monei2_customer`: PrestaShop customer → MONEI customer, per account and mode.
   Kept on uninstall, so a later erasure can still reach the MONEI customers
+- `monei2_agent_checkout`, `monei2_agent_attempt`: agent checkouts and their
+  payment attempts (see Agent Seller)
+
+⚠️ The `status` columns of `monei2_payment` and `monei2_history` are ENUMs, and
+the connection runs in strict SQL mode: a MONEI status the ENUM does not list
+makes `saveMoneiPayment` throw. Add each new SDK status (`PaymentStatus`) to
+`sql/install.php` and to an upgrade script that runs `ALTER TABLE … MODIFY`.
 
 ### Payment Flow
 1. **Initiation**: Customer selects MONEI payment → `RedirectModuleFrontController`
@@ -185,6 +196,84 @@ $paymentService = Monei::getService('monei.service.payment');
 - ⚠️ Customer data goes through `Db` with the query cache off, never Doctrine: the
   delete hooks run from cron, webservice and CLI, where the repositories are null.
 - A PrestaShop guest has an `id_customer` too; guests are never linked.
+
+### Agent Seller
+
+- Shop contract **v1.2.1** in MONEI/common, shared with the WooCommerce and Magento
+  plugins. Every plugin answers with the same fields, statuses and error codes.
+  Reference implementation: MONEI-WooCommerce 7.6.0, `src/Services/agent/`.
+- Routes: `index.php?fc=module&module=monei&controller=agentquote` and
+  `…=agentorder`, POST only, signed `v2` for the registered agent shop
+  (`AgentSignature`).
+  Shared base `src/Controller/AgentModuleFrontController.php`: no cookie write, no
+  geolocation block, JSON also in maintenance.
+- Product feed: `{base URI}monei-agent-feed.jsonl.gz` and
+  `{base URI}index.php/monei-agent-feed.jsonl.gz`, served from
+  `hookActionDispatcherBefore`. The Dispatcher routes neither path, so there is
+  no controller. Cached in `_PS_CACHE_DIR_/monei/` per shop and mode: fresh 60 s,
+  stale copy up to 300 s while one request rebuilds.
+  - ⚠️ A web server rule that serves every `.gz` URI as a static file answers 404
+    before PHP runs. Both paths must reach `index.php`.
+  - ⚠️ No controller has run at `actionDispatcherBefore`, so the hook builds the
+    front container itself when `Context::$container` is null.
+  - The feed price is the catalog price for the guest group. It differs from the
+    quote total while an automatic cart rule is active. One row per combination,
+    no parent row.
+- Tables: `monei2_agent_checkout` (guest, quote cart, order cart, `orderRef`,
+  mode) and `monei2_agent_attempt` (amount, currency, lines fingerprint, state,
+  result). ⚠️ The checkout id columns are `ascii_bin`: the default collation would
+  make `ucs_a…` and `ucs_A…` one checkout.
+- Currencies: EUR, USD, GBP, CHF, SEK, DKK, PLN. Any other request currency or
+  shop currency (`PS_CURRENCY_DEFAULT`) answers `total_changed`; JPY and JOD are
+  refused because MONEI amounts are major × 100 for every currency. Such a shop
+  serves an empty feed.
+- Pure modules (`AgentSignature`, `AgentRequest`, `AgentRegistration`,
+  `AgentQuoteMath`, `AgentAddress`, `AgentOrder`, `AgentFeedRow`,
+  `PaidOrderGuard`) hold the contract rules; `tests/Unit/ArchitectureTest.php`
+  keeps PrestaShop classes out of them. `AgentOrder` reads the shop through two
+  ports: `AgentShopInterface` (adapter `PrestaShopAgentShop`, unit fake
+  `InMemoryAgentShop`) and `AgentAttemptStoreInterface` (adapter
+  `AgentAttemptStore`).
+- Carts: each checkout has one guest customer, one quote cart and one order
+  cart. The quote rewrites the quote cart and removes its lines afterwards. The
+  first order binds the order cart; every attempt reuses it, so `orderRef` stays
+  the same. The visitor's cart and cookie are never touched. The guest is made
+  even with guest checkout off (`Customer::add()` refuses one then).
+- Automatic (code-less) cart rules are priced in: core re-adds them in
+  `validateOrder`. `AgentQuoteMath` folds the discount into the line amounts.
+- Agent payments are always SALE, whatever `MONEI_PAYMENT_ACTION` says.
+- Callback: a payment with `metadata.agentCheckoutId` settles under the checkout
+  lock (`AgentOrder::callbackLockName`), which the order route also takes.
+  `AgentOrder::rememberCallback` answers `ignore`, `apply`, `hold`, `review` or
+  `cancelled`. `createOrUpdateOrder` then takes its payment lock inside it, so the
+  toggle refuses MySQL < 5.7.5, where a second `GET_LOCK` releases the first.
+- `PaidOrderGuard` runs for every checkout: a callback of another payment never
+  changes a paid order, and a second success gets a refund note.
+  `PAID_OUT` counts as `SUCCEEDED`.
+- ⚠️ Core reprice limit: `validateOrder` reads the cart total before it withdraws
+  an expired cart rule. The agent order cart withdraws them first
+  (`PrestaShopAgentShop::useOrderCart`), so a repriced agent cart gives a held,
+  unpaid order with a note. Ordinary checkout still pays at the old total.
+- Registration: `MONEI_AGENT_ENABLED` and `MONEI_AGENT_REGISTRATION_TEST|LIVE` per
+  shop; the toggle changes only in a one-shop context and needs a Connect (`mk_`)
+  key. `MONEI_AGENT_AVAILABILITY` is a global row (the availability call carries
+  no key). A failed registration is retried only on a back-office page load, at
+  most once a minute per shop: there is no cron. A reconnect re-registers before
+  the Apple Pay early return.
+- ⚠️ A shop reads the toggle and its registrations at its own scope
+  (`ConfigurationStore::getOwn`): an inherited row is "not registered", so a
+  subshop never disables another shop's AgentShop. The default shop also owns the
+  rows of no shop, which a single-store install wrote before multistore.
+- ⚠️ No agent sends a DNI. An agent address in a country that needs an ID number
+  is saved as `AddressWithoutIdNumber`, and the order gets a note for staff.
+  Modules hooked on `actionObjectAddress*` see `actionObjectAddressWithoutIdNumber*`
+  for those rows.
+- `MONEI_API_ENVIRONMENT=dev` sends every API call to `api.monei-dev.com`, where
+  the dev Connect keys live. ⚠️ Define it as a constant in
+  `config/defines_custom.inc.php`: Flashlight starts php-fpm with a cleared
+  environment, so `getenv()` is false in web requests and a dev key goes to the
+  prod API. The storefront still loads the production `monei.js`, so a browser card
+  payment hangs on a dev-API shop; the Playwright fixture serves the dev build.
 
 ### Frontend JavaScript Architecture
 - Runtime uses JavaScript files in `/views/js/` directly (vanilla JavaScript, no build required)

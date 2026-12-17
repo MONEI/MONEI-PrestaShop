@@ -9,6 +9,9 @@ if (!defined('_PS_VERSION_')) {
 /**
  * Service for managing database locks to prevent concurrent processing
  * Uses MySQL's GET_LOCK/RELEASE_LOCK functions
+ *
+ * Every lock query skips the SQL cache: with the shop's cache on, a stored
+ * GET_LOCK answer would skip the lock or refuse it forever.
  */
 class LockService
 {
@@ -36,7 +39,7 @@ class LockService
 
         try {
             $sql = "SELECT GET_LOCK('" . pSQL($fullLockName) . "', " . (int) $timeout . ') AS lock_result';
-            $result = \Db::getInstance()->getValue($sql);
+            $result = \Db::getInstance()->getValue($sql, false);
 
             // GET_LOCK returns 1 if lock acquired, 0 if timeout, NULL if error
             return $result === '1' || $result === 1;
@@ -60,7 +63,7 @@ class LockService
 
         try {
             $sql = "SELECT RELEASE_LOCK('" . pSQL($fullLockName) . "') AS release_result";
-            $result = \Db::getInstance()->getValue($sql);
+            $result = \Db::getInstance()->getValue($sql, false);
 
             // RELEASE_LOCK returns 1 if lock released, 0 if lock not held, NULL if lock doesn't exist
             return $result === '1' || $result === 1;
@@ -84,7 +87,7 @@ class LockService
 
         try {
             $sql = "SELECT IS_FREE_LOCK('" . pSQL($fullLockName) . "') AS is_free";
-            $result = \Db::getInstance()->getValue($sql);
+            $result = \Db::getInstance()->getValue($sql, false);
 
             // IS_FREE_LOCK returns 1 if free, 0 if held, NULL if error
             return $result === '1' || $result === 1;

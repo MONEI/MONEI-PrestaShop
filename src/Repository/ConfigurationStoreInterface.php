@@ -16,7 +16,20 @@ interface ConfigurationStoreInterface
      */
     public function get(string $key, int $idShopGroup, int $idShop): string;
 
+    /**
+     * The value stored at the scope itself, as get() reads it, or '' when the scope
+     * only inherits it. The default shop also owns the rows of no shop: a
+     * single-store installation, or one before multistore, writes there.
+     */
+    public function getOwn(string $key, int $idShopGroup, int $idShop): string;
+
     public function set(string $key, string $value, int $idShopGroup, int $idShop): void;
+
+    /**
+     * Drop this request's cached values and read them again, so get() and set()
+     * see what other requests wrote since. Call it once a lock is held.
+     */
+    public function refresh(): void;
 
     /**
      * A row of no shop, read past every cache.

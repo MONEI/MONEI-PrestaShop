@@ -19,6 +19,9 @@ final class InMemoryConfigurationStore implements ConfigurationStoreInterface
     /** @var array<string, string> */
     public $globals = [];
 
+    /** @var int The shop that also owns the rows of no shop */
+    public $idDefaultShop = 1;
+
     /** @var string[] Rows that another request deletes first: this delete removes nothing */
     public $lostDeletes = [];
 
@@ -34,10 +37,24 @@ final class InMemoryConfigurationStore implements ConfigurationStoreInterface
         return $this->values["0:0:$key"] ?? '';
     }
 
+    public function getOwn(string $key, int $idShopGroup, int $idShop): string
+    {
+        if ($idShop) {
+            return $this->values["0:$idShop:$key"] ?? ($idShop === $this->idDefaultShop ? $this->values["0:0:$key"] ?? '' : '');
+        }
+
+        return $this->values["$idShopGroup:0:$key"] ?? '';
+    }
+
     public function set(string $key, string $value, int $idShopGroup, int $idShop): void
     {
         // As Configuration::updateValue: a shop row is keyed by the shop alone.
         $this->values[($idShop ? '0' : (string) $idShopGroup) . ':' . $idShop . ':' . $key] = $value;
+    }
+
+    public function refresh(): void
+    {
+        // One request: there is no cache to drop.
     }
 
     public function getGlobal(string $key): ?string

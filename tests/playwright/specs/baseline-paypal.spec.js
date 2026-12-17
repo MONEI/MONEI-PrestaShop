@@ -1,11 +1,13 @@
 const { test, expect } = require('../utils/test');
 const {
     COMPONENT_FRAME,
+    expectCreatePayload,
     expectOrderConfirmation,
     goToPaymentStep,
     payWithPayPal,
     selectPaymentOption,
 } = require('../utils/checkout');
+const { PAYPAL_SKIP_REASON, isMethodOffered } = require('../utils/customers');
 
 /**
  * PayPal half of the pre-refactor regression net for Task 4.
@@ -14,6 +16,8 @@ const {
  * used by MONEI's own suite. Never invent new ones.
  */
 test.describe('baseline: paypal', () => {
+    test.beforeEach(() => test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON));
+
     test('paypal button renders inside the MONEI component', async ({ page }) => {
         await goToPaymentStep(page);
         await selectPaymentOption(page, /paypal/i);
@@ -27,7 +31,7 @@ test.describe('baseline: paypal', () => {
     });
 
     test('paypal payment completes and reaches order confirmation', async ({ page }) => {
-        await goToPaymentStep(page);
+        const email = await goToPaymentStep(page);
         await selectPaymentOption(page, /paypal/i);
         await expect(page.locator(COMPONENT_FRAME.paypalButton)).toBeVisible({ timeout: 60000 });
 
@@ -36,5 +40,7 @@ test.describe('baseline: paypal', () => {
         const { reference } = await expectOrderConfirmation(page);
 
         expect(reference, 'order confirmation should carry a reference').not.toBe('');
+        // The mug, 11.90 with tax, with free shipping to Spain.
+        expectCreatePayload(email, 1190);
     });
 });

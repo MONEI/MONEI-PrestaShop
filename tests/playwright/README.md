@@ -41,6 +41,32 @@ the specs shop with in `.fixtures.json`, and resets the module.
 npm run test:e2e
 ```
 
+## Agent seller specs
+
+`agent.spec.js` and `settings-agent.spec.js` need more than the seed gives:
+
+- **Shop 2 at `/shop2/`**: a multistore install with a second shop. The dev
+  environment's local `nginx.conf` (not in its repository) maps it with
+  `rewrite ^/shop2/(.*)$ /$1 last;`. `REQUEST_URI` keeps `/shop2/`, so
+  PrestaShop picks shop 2.
+- **Connect test keys on shops 1 and 2**: `MONEI_TEST_API_KEY` is an `mk_test_`
+  key (48 characters) at shop scope, from **Connect with MONEI** on each shop.
+  The seed writes a manual key and resets the module, which deletes them:
+  connect again after a seed.
+- **The dev API**: Connect keys made on dev work only against
+  `api.monei-dev.com`. Add `define('MONEI_API_ENVIRONMENT', 'dev');` to
+  `config/defines_custom.inc.php` (CLAUDE.md says why a constant). The fixture in
+  `utils/test.js` then serves the dev `monei.js`.
+
+`agent.spec.js` signs its own agent calls with a spec secret, which it seeds as
+each shop's registration and puts back afterwards. One row needs a succeeded
+agent payment of the scripted agent e2e (agent-checkout-service) and skips
+without one.
+
+`settings-agent.spec.js` registers real AgentShops on the dev API. Its
+`beforeAll` fails, not skips, when a shop lacks its key or is already
+registered; it then leaves every registration as it is.
+
 ## 3D Secure needs a public HTTPS store
 
 Card journeys cannot complete against `http://localhost:8000`. 3DS sends the
@@ -103,6 +129,8 @@ ones, and never commit a credential — `.env` and `.fixtures.json` are gitignor
 | `utils/env.js` | Environment reading, base URL, 3DS capability |
 | `utils/ps-cli.js` | Everything that talks to the container: console, PHP eval, MySQL |
 | `utils/fixtures.js` | Reads and writes `.fixtures.json` |
+| `utils/customers.js` | MONEI client calls through PHP: customers, payments, offered methods |
+| `utils/test.js` | The `test` fixture: dev `monei.js` on a dev-API store, ngrok header |
 | `specs/` | The specs themselves |
 
 ## Why `ps-cli.js` evaluates PHP
