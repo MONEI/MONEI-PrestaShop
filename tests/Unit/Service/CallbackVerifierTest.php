@@ -331,6 +331,7 @@ class CallbackVerifierTest extends TestCase
             'stored PENDING, order cancelled, fetched SUCCEEDED' => [['status' => 'PENDING'], 'SUCCEEDED', 'SUCCEEDED'],
             'stored PENDING_PROCESSING, fetched SUCCEEDED' => [['status' => 'PENDING_PROCESSING'], 'SUCCEEDED', 'SUCCEEDED'],
             'stored AUTHORIZED, fetched SUCCEEDED' => [['status' => 'AUTHORIZED'], 'SUCCEEDED', 'SUCCEEDED'],
+            'stored PENDING, SUCCEEDED callback lost, fetched PAID_OUT' => [['status' => 'PENDING'], 'PAID_OUT', 'PAID_OUT'],
             'stored AUTHORIZED, fetched CANCELED' => [['status' => 'AUTHORIZED'], 'CANCELED', 'CANCELED'],
             'stored SUCCEEDED, fetched AUTHORIZED' => [['status' => 'SUCCEEDED', 'paid' => true], 'AUTHORIZED', null],
             'stored FAILED, fetched FAILED' => [['status' => 'FAILED'], 'FAILED', null],
@@ -658,6 +659,21 @@ class CallbackVerifierTest extends TestCase
 
         $this->assertSame([200, 'ok', self::AGENT_PAYMENT], [$decision['status'], $decision['reason'], $decision['payment']->getId()]);
         $this->assertSame([['mk_test_shop2', self::AGENT_PAYMENT]], $this->fetches);
+    }
+
+    /**
+     * Bug: the lost-row payment was paid out before its callback was retried, so the
+     * paid agent order is never recovered.
+     */
+    public function testAnAgentPaymentWithoutARowThatIsPaidOutIsRecovered(): void
+    {
+        $this->rows = [];
+        $this->agentCarts[self::CHECKOUT] = $this->agentCheckout(['attempts' => [1 => ['state' => 'unknown', 'startedAt' => 1700000000 - 30, 'paymentId' => null]]]);
+        $this->remote = self::agentFields('PAID_OUT');
+
+        $decision = $this->verifier(self::shop2Connected(), [1, 1])->verify(self::body(self::agentFields('PAID_OUT')), null);
+
+        $this->assertSame([200, 'ok', 'PAID_OUT'], [$decision['status'], $decision['reason'], $decision['payment']->getStatus()]);
     }
 
     public function attemptsThatMayOwnThePayment(): array

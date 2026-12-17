@@ -149,26 +149,69 @@ const statusColumnType = (table) =>
             `AND TABLE_NAME = '${table}' AND COLUMN_NAME = 'status';`
     );
 
+/**
+ * Put back the agent settings and checkouts set aside in spec_ tables, one step per
+ * call: a failed step throws and keeps its spec_ table for the next run. A spec_
+ * table is dropped only after its rows are back.
+ */
+const restoreSetAside = () => {
+    if (tableExists('spec_agent_config')) {
+        mysql(`DELETE FROM ps_configuration WHERE ${AGENT_CONFIG};`);
+        mysql('INSERT INTO ps_configuration SELECT * FROM spec_agent_config;');
+        mysql('DROP TABLE spec_agent_config;');
+    }
+    AGENT_TABLES.forEach((table) => {
+        if (tableExists(`spec_${table}`)) {
+            mysql(`CREATE TABLE IF NOT EXISTS ${table} LIKE spec_${table};`);
+            mysql(`INSERT IGNORE INTO ${table} SELECT * FROM spec_${table};`);
+            mysql(`DROP TABLE spec_${table};`);
+        }
+    });
+};
+
 test.describe('upgrade to 2.4.0', () => {
     test('creates the agent tables, attaches the feed hook on every shop, accepts PAID_OUT and PENDING_PROCESSING and leaves agent sales off', async () => {
         // Rewind to the state a 2.3.3 merchant is in: no agent tables, no feed hook,
         // no PAID_OUT or PENDING_PROCESSING status and no agent settings. Other specs leave agent rows and
-        // checkouts; they are set aside in MySQL and put back.
-        mysql(
-            `DROP TABLE IF EXISTS spec_agent_config; CREATE TABLE spec_agent_config AS SELECT * FROM ps_configuration WHERE ${AGENT_CONFIG};` +
-                ` DELETE FROM ps_configuration WHERE ${AGENT_CONFIG};` +
-                AGENT_TABLES.map(
-                    (table) =>
-                        ` DROP TABLE IF EXISTS spec_${table}; CREATE TABLE spec_${table} AS SELECT * FROM ${table};`
-                ).join('')
+        // checkouts; they are set aside in MySQL and put back. A run that died before
+        // its restore left them in spec_ tables: put them back first.
+        restoreSetAside();
+        // A row with a new status refuses the old ENUM. Such a store has already
+        // upgraded, so the status columns are not rewound and their check proves less.
+        const newStatusRows = STATUS_TABLES.reduce(
+            (sum, table) =>
+                sum +
+                Number(
+                    mysql(
+                        `SELECT COUNT(*) FROM ${table} WHERE status IN ('PAID_OUT', 'PENDING_PROCESSING');`
+                    )
+                ),
+            0
         );
+        if (newStatusRows > 0) {
+            test.info().annotations.push({
+                type: 'warning',
+                description: `${newStatusRows} payment rows hold a new status: the status columns are not rewound`,
+            });
+        }
+        mysql(
+            `CREATE TABLE spec_agent_config AS SELECT * FROM ps_configuration WHERE ${AGENT_CONFIG};`
+        );
+        AGENT_TABLES.forEach((table) => {
+            mysql(`CREATE TABLE spec_${table} LIKE ${table};`);
+            mysql(`INSERT INTO spec_${table} SELECT * FROM ${table};`);
+        });
         try {
+            mysql(`DELETE FROM ps_configuration WHERE ${AGENT_CONFIG};`);
             setInstalledVersion('2.3.3');
+            if (newStatusRows === 0) {
+                STATUS_TABLES.forEach((table) =>
+                    mysql(
+                        `ALTER TABLE ${table} MODIFY status ENUM(${OLD_STATUSES}) DEFAULT 'PENDING';`
+                    )
+                );
+            }
             AGENT_TABLES.forEach((table) => mysql(`DROP TABLE IF EXISTS ${table};`));
-            // Fails while a row holds a new status: such a store has already upgraded.
-            STATUS_TABLES.forEach((table) =>
-                mysql(`ALTER TABLE ${table} MODIFY status ENUM(${OLD_STATUSES}) DEFAULT 'PENDING';`)
-            );
             AGENT_TABLES.forEach((table) =>
                 expect(tableExists(table), `${table} should start dropped`).toBe(false)
             );
@@ -210,14 +253,7 @@ test.describe('upgrade to 2.4.0', () => {
             expect(mysql(`SELECT COUNT(*) FROM ps_configuration WHERE ${AGENT_CONFIG};`)).toBe('0');
         } finally {
             mysql('UPDATE ps_shop SET active = 1 WHERE id_shop = 2;');
-            mysql(
-                `DELETE FROM ps_configuration WHERE ${AGENT_CONFIG}; INSERT INTO ps_configuration SELECT * FROM spec_agent_config;` +
-                    ' DROP TABLE spec_agent_config;' +
-                    AGENT_TABLES.map(
-                        (table) =>
-                            ` INSERT IGNORE INTO ${table} SELECT * FROM spec_${table}; DROP TABLE spec_${table};`
-                    ).join('')
-            );
+            restoreSetAside();
         }
     });
 });

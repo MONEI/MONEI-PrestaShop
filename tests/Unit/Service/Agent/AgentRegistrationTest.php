@@ -400,12 +400,15 @@ class AgentRegistrationTest extends TestCase
 
     public function testReenablingInTestModeRetiresAStaleLiveDisableRetry(): void
     {
-        // Bug caught: a queued disable turns live off after the merchant opted in again.
+        // Bug caught: a queued disable turns live off after the merchant opted in
+        // again, or the 503 disable that MONEI may have applied keeps live off after
+        // the switch to live.
         $this->responses = [
             self::response(200, true),
             self::response(200, true),
             self::response(200),
             self::response(503),
+            self::response(200, true),
             self::response(200, true),
         ];
         $this->registration->saveToggle(true);
@@ -419,6 +422,43 @@ class AgentRegistrationTest extends TestCase
         $this->assertArrayNotHasKey('pending', $this->registration->state('live'));
         $this->assertSame(self::SHOP, $this->registration->state('live')['agentShopId']);
         $this->assertCount(5, $this->requests);
+
+        $this->setShopValue('MONEI_PRODUCTION_MODE', '1');
+        $this->registration->modeChanged('live');
+
+        $this->assertCount(6, $this->requests);
+        $this->assertPut(5, 'mk_live', true);
+        $this->assertTrue($this->registration->isRegistered('live'));
+    }
+
+    public function testALateDisableOfTheOtherModeIsRegisteredAgainOnTheSwitch(): void
+    {
+        // Bug caught: the live disable answers after the toggle came back on in test
+        // mode, so live reads registered while MONEI has it off, and the switch to
+        // live sends nothing.
+        $this->responses = [
+            self::response(200, true),
+            self::response(200, true),
+            self::response(200),
+            function () {
+                $this->registration->saveToggle(true);
+
+                return self::response(200);
+            },
+            self::response(200, true),
+            self::response(200, true),
+        ];
+        $this->registration->saveToggle(true);
+        $this->registration->afterSwitch('live');
+        $this->registration->saveToggle(false);
+        $this->assertCount(5, $this->requests);
+
+        $this->setShopValue('MONEI_PRODUCTION_MODE', '1');
+        $this->registration->modeChanged('live');
+
+        $this->assertCount(6, $this->requests);
+        $this->assertPut(5, 'mk_live', true);
+        $this->assertTrue($this->registration->isRegistered('live'));
     }
 
     public function testDisconnectCannotRestoreASecretFromALateEnableResponse(): void

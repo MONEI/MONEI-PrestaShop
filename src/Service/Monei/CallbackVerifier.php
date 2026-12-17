@@ -41,15 +41,17 @@ final class CallbackVerifier
      * for it. Only statuses MONEI sends callbacks for (payments-service
      * handleCallback.ts), and only forward: a replay of a status already processed
      * changes nothing, such as a SUCCEEDED for an order the merchant cancelled since.
+     * PAID_OUT counts as SUCCEEDED: its SUCCEEDED callback, or the payment row, can
+     * be lost.
      */
     private const FORWARD = [
-        '' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'PENDING' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'PENDING_PROCESSING' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'EXPIRED' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'FAILED' => ['AUTHORIZED', 'SUCCEEDED', 'CANCELED'],
-        'CANCELED' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED'],
-        'AUTHORIZED' => ['SUCCEEDED', 'CANCELED'],
+        '' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'PENDING' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'PENDING_PROCESSING' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'EXPIRED' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'FAILED' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'CANCELED'],
+        'CANCELED' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED'],
+        'AUTHORIZED' => ['SUCCEEDED', 'PAID_OUT', 'CANCELED'],
         'SUCCEEDED' => ['PAID_OUT'],
     ];
 

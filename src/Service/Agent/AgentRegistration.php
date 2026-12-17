@@ -369,8 +369,9 @@ final class AgentRegistration
             $state = $this->state($mode);
             if ($enabled !== $this->isEnabled()) {
                 if (!$enabled && ($state['pending'] ?? null) === false) {
+                    // The failed disable may have reached MONEI: register the mode again when the shop uses it.
                     unset($state['pending'], $state['httpStatus']);
-                    $this->saveState($name, $state);
+                    $this->saveState($name, ['enabled' => false] + $state);
                 }
 
                 return null;
@@ -414,14 +415,23 @@ final class AgentRegistration
             }
         }
 
-        $publication = $this->withModeLock($mode, function () use ($mode, $name, $keyName, $generation, $key, $enabled, $state) {
+        $publication = $this->withModeLock($mode, function () use ($mode, $name, $keyName, $generation, $key, $enabled, $state, $isPossiblyApplied) {
             $current = $this->state($mode);
             $isWanted = $this->isEnabled();
             $isKeyChanged = $key !== $this->get($keyName);
-            if (($current['generation'] ?? null) !== $generation || $enabled !== $isWanted || $isKeyChanged) {
+            $isOwnGeneration = ($current['generation'] ?? null) === $generation;
+            if (!$isOwnGeneration || $enabled !== $isWanted || $isKeyChanged) {
                 $needsRestore = $enabled ? $isKeyChanged : $mode === $this->mode();
                 if ($isWanted && $needsRestore && self::isRetryableStatus($current['httpStatus'] ?? 0)) {
                     return 'restore';
+                }
+                if (!$enabled && $isWanted && $isOwnGeneration && !$isKeyChanged && $isPossiblyApplied) {
+                    // A disable of another mode answered after the toggle came back on:
+                    // register that mode again when the shop switches to it.
+                    unset($state['pending'], $state['httpStatus']);
+                    $this->saveState($name, ['enabled' => false] + $state);
+
+                    return 'superseded';
                 }
 
                 return $isWanted && !in_array($current['httpStatus'] ?? null, [401, 403], true) ? 'superseded' : 'retired';

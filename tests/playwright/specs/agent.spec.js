@@ -899,6 +899,37 @@ test.describe('agent seller: quote and order routes', () => {
             }
         });
 
+        test('a combination the shop does not carry is not_found', async ({ request }) => {
+            // Bug caught: a combination of another shop reads as out_of_stock, as if
+            // this shop sold it and could restock it.
+            const idAttribute = mysql(
+                'SELECT id_product_attribute FROM ps_product_attribute_shop WHERE id_product = 1 AND id_shop = 1 AND default_on IS NULL ORDER BY id_product_attribute LIMIT 1;'
+            );
+            try {
+                mysql(
+                    `UPDATE ps_product_attribute_shop SET id_shop = 99 WHERE id_product_attribute = ${idAttribute} AND id_shop = 1;`
+                );
+                const { status, body } = await answer(
+                    await post(
+                        request,
+                        'quote',
+                        quoteBody({
+                            id: newCheckoutId(),
+                            lines: [{ id: `1-${idAttribute}`, quantity: 1 }],
+                            address: MADRID,
+                        })
+                    )
+                );
+                expect(status).toBe(200);
+                expect(body.lines).toEqual([]);
+                expect(body.messages).toEqual([{ code: 'not_found', lineId: `1-${idAttribute}` }]);
+            } finally {
+                mysql(
+                    `UPDATE ps_product_attribute_shop SET id_shop = 1 WHERE id_product_attribute = ${idAttribute} AND id_shop = 99;`
+                );
+            }
+        });
+
         test('a product with no stock is out_of_stock, one that needs a customization not_found', async ({
             request,
         }) => {
@@ -1361,6 +1392,30 @@ test.describe('agent seller: quote and order routes', () => {
                 mysql(
                     `UPDATE ps_monei2_agent_attempt SET currency = 'EUR' WHERE checkout_id = '${id}' AND attempt = 1;`
                 );
+            }
+        });
+
+        test('a quote and an order follow a shop currency change', async ({ request }) => {
+            // Bug caught: the checkout's quote cart keeps the old currency, so every
+            // quote says price_changed and every order total_changed.
+            const fresh = newCheckoutId();
+            const args = { id: fresh, address: MADRID, selected: CARRIER };
+            try {
+                const before = await answer(await post(request, 'quote', quoteBody(args)));
+                expect(before.body.currency).toBe('EUR');
+                setEverywhere(
+                    'PS_CURRENCY_DEFAULT',
+                    mysql(
+                        "SELECT id_currency FROM ps_currency WHERE iso_code = 'USD' AND deleted = 0 AND active = 1;"
+                    )
+                );
+                const { quote, order } = await quoteAndOrder(request, { ...args, currency: 'USD' });
+                expect(quote.currency).toBe('USD');
+                expect(codes(quote)).toEqual([]);
+                expect(order.body.error).not.toBe('total_changed');
+                expect(attemptRows(fresh)).toMatch(new RegExp(`^1\t${quote.totals.total}\tUSD\t`));
+            } finally {
+                setEverywhere('PS_CURRENCY_DEFAULT', '1');
             }
         });
 

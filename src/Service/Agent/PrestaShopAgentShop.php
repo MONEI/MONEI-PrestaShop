@@ -276,6 +276,8 @@ class PrestaShopAgentShop implements AgentShopInterface
      */
     private function fillCart(\Cart $cart, \Customer $customer, array $request, bool $isOrder): void
     {
+        // A cart made before the shop currency changed would quote or order in the old one.
+        $cart->id_currency = (int) \Configuration::get('PS_CURRENCY_DEFAULT');
         $this->useCart($cart, $customer);
         $this->clearLines($cart);
 
@@ -410,8 +412,11 @@ class PrestaShopAgentShop implements AgentShopInterface
         $idShop = (int) $this->context->shop->id;
         $product = new \Product($item['idProduct'], false, (int) $this->context->language->id, $idShop);
         $hasCombinations = (bool) \Product::getProductAttributesIds($item['idProduct']);
+        // A combination the shop does not carry has no price in it, so it would cost 0.
         $isOwnCombination = $item['idAttribute'] === 0 ? !$hasCombinations : (int) \Db::getInstance()->getValue(
-            'SELECT `id_product` FROM `' . _DB_PREFIX_ . 'product_attribute` WHERE `id_product_attribute` = ' . $item['idAttribute'],
+            'SELECT pa.`id_product` FROM `' . _DB_PREFIX_ . 'product_attribute` pa JOIN `' . _DB_PREFIX_ . 'product_attribute_shop` pas'
+            . ' ON pas.`id_product_attribute` = pa.`id_product_attribute` AND pas.`id_shop` = ' . $idShop
+            . ' WHERE pa.`id_product_attribute` = ' . $item['idAttribute'],
             false
         ) === $item['idProduct'];
 
