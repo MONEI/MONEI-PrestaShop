@@ -431,8 +431,10 @@ final class AgentRegistration
                     // may also have reached MONEI after a newer registration of the mode,
                     // so that one is marked too, and an enable still in flight cannot
                     // publish over the mark.
-                    $marked = $isOwnGeneration && !$isKeyChanged ? $state : $current;
-                    if (!isset($marked['httpStatus']) || self::isRetryableStatus($marked['httpStatus'])) {
+                    $isOwnState = $isOwnGeneration && !$isKeyChanged;
+                    $marked = $isOwnState ? $state : $current;
+                    // A newer registration's final error stays, so it is not sent again.
+                    if ($isOwnState || !isset($marked['httpStatus']) || self::isRetryableStatus($marked['httpStatus'])) {
                         unset($marked['pending'], $marked['httpStatus'], $marked['generation']);
                         $this->saveState($name, ['enabled' => false] + $marked);
                     }

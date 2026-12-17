@@ -431,7 +431,10 @@ class AgentRegistrationTest extends TestCase
         $this->assertTrue($this->registration->isRegistered('live'));
     }
 
-    public function testALateDisableOfTheOtherModeIsRegisteredAgainOnTheSwitch(): void
+    /**
+     * @dataProvider lateDisableAnswers
+     */
+    public function testALateDisableOfTheOtherModeIsRegisteredAgainOnTheSwitch(array $answer): void
     {
         // Bug caught: the live disable answers after the toggle came back on in test
         // mode, so live reads registered while MONEI has it off, and the switch to
@@ -440,10 +443,10 @@ class AgentRegistrationTest extends TestCase
             self::response(200, true),
             self::response(200, true),
             self::response(200),
-            function () {
+            function () use ($answer) {
                 $this->registration->saveToggle(true);
 
-                return self::response(200);
+                return $answer;
             },
             self::response(200, true),
             self::response(200, true),
@@ -459,6 +462,14 @@ class AgentRegistrationTest extends TestCase
         $this->assertCount(6, $this->requests);
         $this->assertPut(5, 'mk_live', true);
         $this->assertTrue($this->registration->isRegistered('live'));
+    }
+
+    public function lateDisableAnswers(): array
+    {
+        return [
+            'applied' => [self::response(200)],
+            'a 2xx with a malformed body' => [['status' => 200, 'body' => []]],
+        ];
     }
 
     public function testALateDisableOfTheOtherModeAlsoMarksItsNewerRegistration(): void
