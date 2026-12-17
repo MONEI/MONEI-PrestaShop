@@ -582,7 +582,8 @@ const dropCheckouts = () => {
         }
         mysql(
             `DELETE FROM ps_address WHERE id_customer IN (${customers}); DELETE FROM ps_customer_group WHERE id_customer IN (${customers});` +
-                ` DELETE FROM ps_customer WHERE id_customer IN (${customers}) AND email LIKE '%@agent.invalid';`
+                // By id only: an order call gives the checkout's guest the buyer's email.
+                ` DELETE FROM ps_guest WHERE id_customer IN (${customers}); DELETE FROM ps_customer WHERE id_customer IN (${customers});`
         );
     }
     mysql(
