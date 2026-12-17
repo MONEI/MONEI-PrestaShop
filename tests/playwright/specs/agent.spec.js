@@ -1406,6 +1406,53 @@ test.describe('agent seller: quote and order routes', () => {
             }
         });
 
+        test('an order after the address moves from Madrid to Canarias is taxed at Canarias', async ({
+            request,
+        }) => {
+            // Bug caught: the order cart keeps the address core cached earlier in the
+            // request (Address::initialize_<id>), so an order call after the agent moved
+            // the address charges, or refuses, at the previous address's tax.
+            const id = newCheckoutId();
+            const at = (address) => ({ id, address, selected: CARRIER });
+            const quoteOf = async (address) => {
+                const quote = await answer(await post(request, 'quote', quoteBody(at(address))));
+                expect(quote.status).toBe(200);
+                expectQuoteShape(quote.body);
+
+                return quote.body;
+            };
+            const deliveryPostcode = () =>
+                mysql(
+                    `SELECT a.postcode FROM ps_cart c JOIN ps_address a ON a.id_address = c.id_address_delivery WHERE c.id_cart = ${checkoutRow(id).idCart};`
+                );
+
+            const madrid = await quoteOf(MADRID);
+            const canarias = await quoteOf(CANARIAS);
+            // One unit of product 6, 11.90 net: 21 % is 2.50, 7 % is 0.83.
+            expect([madrid.lines[0].amountTax, canarias.lines[0].amountTax]).toEqual([250, 83]);
+            // An order call at Madrid that the total check refuses: the order cart now
+            // holds the Madrid address, as it would after a real Madrid attempt.
+            const refused = await orderCall(request, at(MADRID), 1, madrid.totals.total + 1);
+            expect(refused.body).toEqual({ error: 'total_changed' });
+            expect(deliveryPostcode()).toBe('28013');
+
+            const order = await orderCall(request, at(CANARIAS), 1, canarias.totals.total);
+            expect(order.body.paymentId, JSON.stringify(order.body)).toBeTruthy();
+            expect(deliveryPostcode()).toBe('35001');
+            expect(moneiPayment(order.body.paymentId).amount).toBe(canarias.totals.total);
+            expect((await callback(request, succeeded(order.body.paymentId))).status()).toBe(200);
+
+            const placed = orderOfCart(checkoutRow(id).idCart);
+            expect(placed).toMatchObject({ state: 2, total: canarias.totals.total });
+            expect(
+                Number(
+                    mysql(
+                        `SELECT CAST(ROUND((total_paid_tax_incl - total_paid_tax_excl) * 100) AS SIGNED) FROM ps_orders WHERE id_order = ${placed.idOrder};`
+                    )
+                )
+            ).toBe(canarias.totals.tax);
+        });
+
         test('a Spanish order with no DNI is placed, with one note for staff', async ({
             request,
         }) => {

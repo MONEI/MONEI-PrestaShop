@@ -11,7 +11,7 @@ const {
     placeOrder,
     selectPaymentOption,
 } = require('../utils/checkout');
-const { mappingsFor } = require('../utils/customers');
+const { isMethodOffered, mappingsFor } = require('../utils/customers');
 const { mysql } = require('../utils/ps-cli');
 
 /**
@@ -39,7 +39,12 @@ test.describe('baseline: card', () => {
 
         expect(labels).toContain('card');
         expect(labels).toContain('bizum');
-        expect(labels).toContain('paypal');
+        // The module shows PayPal only when the MONEI account offers it.
+        if (isMethodOffered('paypal')) {
+            expect(labels).toContain('paypal');
+        } else {
+            expect(labels).not.toContain('paypal');
+        }
     });
 
     test('each MONEI component mounts its container', async ({ page }) => {
@@ -50,7 +55,7 @@ test.describe('baseline: card', () => {
         // container is the observable proof each one ran.
         await expect(page.locator(MOUNT.card)).toBeAttached({ timeout: 30000 });
         await expect(page.locator(MOUNT.bizum)).toBeAttached();
-        await expect(page.locator(MOUNT.paypal)).toBeAttached();
+        await expect(page.locator(MOUNT.paypal)).toHaveCount(isMethodOffered('paypal') ? 1 : 0);
 
         // Layout aware: split is the default from 2.1.0, so the card fields are
         // three iframes rather than one. card-layout.spec.js pins each layout

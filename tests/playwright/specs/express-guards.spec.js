@@ -8,6 +8,7 @@ const {
     setConfig,
     setStock,
 } = require('../utils/ps-cli');
+const { isMethodOffered } = require('../utils/customers');
 
 const PRODUCT = fixture(
     'simpleProductPath',
@@ -25,15 +26,23 @@ const PRODUCT = fixture(
  * Driven through the controller: the behaviour under test is the server's.
  */
 test.describe('express checkout: guards on the payment path', () => {
+    // The server guards hold for any wallet; createOrder refuses a method the MONEI
+    // account does not offer, so the rows post one it does.
+    const WALLET = isMethodOffered('paypal') ? 'paypal' : 'googlePay';
+    let allowGoogle;
+
     test.beforeAll(() => {
+        allowGoogle = getConfig('MONEI_ALLOW_GOOGLE');
         setConfig('MONEI_EXPRESS_ENABLED', '1');
         setConfig('MONEI_EXPRESS_LOCATIONS', 'product,cart,checkout');
         setConfig('MONEI_EXPRESS_METHODS', 'applePay,googlePay,paypal');
         setConfig('MONEI_ALLOW_PAYPAL', '1');
+        setConfig('MONEI_ALLOW_GOOGLE', '1');
     });
 
     test.afterAll(() => {
         setConfig('MONEI_EXPRESS_ENABLED', '');
+        setConfig('MONEI_ALLOW_GOOGLE', allowGoogle);
     });
 
     const expressConfig = async (page) => {
@@ -127,7 +136,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const body = await post(page, endpoint, {
             action: 'createOrder',
             token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: cart.expressCartId,
             email: victim,
             shippingDetails: DETAILS,
@@ -162,7 +171,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const body = await post(thief, theirs.endpoint, {
             action: 'createOrder',
             token: theirs.token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: cart.expressCartId,
             email: `thief-${Date.now()}@example.com`,
             shippingDetails: DETAILS,
@@ -203,7 +212,7 @@ test.describe('express checkout: guards on the payment path', () => {
             const order = await post(page, endpoint, {
                 action: 'createOrder',
                 token,
-                paymentMethod: 'paypal',
+                paymentMethod: WALLET,
                 expressCartId: cart.expressCartId,
                 email: `noguest-${Date.now()}@example.com`,
                 shippingDetails: DETAILS,
@@ -475,7 +484,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const order = await post(page, endpoint, {
             action: 'createOrder',
             token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: cart.expressCartId,
             email: `payer-${Date.now()}@example.com`,
             shippingDetails: DETAILS,
@@ -513,7 +522,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const ok = await post(page, endpoint, {
             action: 'createOrder',
             token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: resolved.expressCartId,
             email: `tx-${Date.now()}@example.com`,
             // Apple Pay's spelling of the field.
@@ -547,7 +556,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const refused = await post(page, again.endpoint, {
             action: 'createOrder',
             token: again.token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: fresh.expressCartId,
             email: `nostate-${Date.now()}@example.com`,
             shippingDetails: us,
@@ -573,7 +582,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const order = await post(page, endpoint, {
             action: 'createOrder',
             token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: cart.expressCartId,
             email: `empty-${Date.now()}@example.com`,
             shippingDetails: {},
@@ -670,7 +679,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const approved = await quote(page, endpoint, token, cart.expressCartId, PARIS, dearer.id);
         const order = {
             action: 'createOrder',
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: cart.expressCartId,
             email: `carrier-${Date.now()}@example.com`,
             shippingDetails: DETAILS,
@@ -744,7 +753,7 @@ test.describe('express checkout: guards on the payment path', () => {
         });
         const order = {
             action: 'createOrder',
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: cart.expressCartId,
             email: `virtual-${Date.now()}@example.com`,
             // Regression: a guest's virtual cart had no address, and both the
@@ -814,7 +823,7 @@ test.describe('express checkout: guards on the payment path', () => {
             const order = await post(page, endpoint, {
                 action: 'createOrder',
                 token,
-                paymentMethod: 'paypal',
+                paymentMethod: WALLET,
                 expressCartId: cart.expressCartId,
                 email: `nocountry-${Date.now()}@example.com`,
             });
@@ -839,7 +848,7 @@ test.describe('express checkout: guards on the payment path', () => {
             const refused = await post(page, again.endpoint, {
                 action: 'createOrder',
                 token: again.token,
-                paymentMethod: 'paypal',
+                paymentMethod: WALLET,
                 expressCartId: spanish.expressCartId,
                 email: `spain-${Date.now()}@example.com`,
                 billingDetails: { name: 'Ada Lovelace', address: { country: 'ES' } },
@@ -873,7 +882,7 @@ test.describe('express checkout: guards on the payment path', () => {
         const refused = await post(page, endpoint, {
             action: 'createOrder',
             token,
-            paymentMethod: 'paypal',
+            paymentMethod: WALLET,
             expressCartId: first.expressCartId,
             email: `sibling-${Date.now()}@example.com`,
             shippingDetails: DETAILS,

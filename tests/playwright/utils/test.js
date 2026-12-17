@@ -74,4 +74,4 @@ const test = base.test.extend({
     },
 });
 
-module.exports = { expect: base.expect, test, useDevMoneiJs };
+module.exports = { expect: base.expect, isDevApi, test, useDevMoneiJs };

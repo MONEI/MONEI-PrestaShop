@@ -18,7 +18,9 @@ const {
     selectPaymentOption,
 } = require('../utils/checkout');
 const {
+    CUSTOMERS_SKIP_REASON,
     SHOP_CONTEXT,
+    isCustomersApiReadable,
     throwawayPassword,
     cardsOf,
     createMoneiCustomer,
@@ -140,6 +142,8 @@ test.describe('customers: registered buyer', () => {
         );
         // The mug, 11.90 with tax, with free shipping to Spain.
         expect(expectCreatePayload(email, 1190).paymentToken).toBe(token);
+        // Here, not at the top: the rows above still run, and the next row needs the token.
+        test.skip(!isCustomersApiReadable(), CUSTOMERS_SKIP_REASON);
         expect(moneiPaymentMethods(moneiCustomerId)).toContain(token);
     });
 
@@ -188,6 +192,7 @@ test.describe('customers: registered buyer', () => {
 
         expect(cardsOf(idCustomer)).toBe(1);
         expect(cardsOf(otherCustomer)).toBe(1);
+        test.skip(!isCustomersApiReadable(), CUSTOMERS_SKIP_REASON);
         expect(moneiPaymentMethods(moneiCustomerId)).toContain(token);
     });
 
@@ -205,7 +210,6 @@ test.describe('customers: registered buyer', () => {
         await page.locator('#confirmDeleteCard').click();
 
         await expect.poll(() => cardsOf(idCustomer), { timeout: 30000 }).toBe(1);
-        expect(moneiPaymentMethods(moneiCustomerId)).not.toContain(token);
         // The customer stays linked: only the card went.
         expect(mappingsFor(idCustomer)).toHaveLength(1);
 
@@ -214,6 +218,8 @@ test.describe('customers: registered buyer', () => {
         await expect(page.locator('#confirmDeleteCard')).toBeEnabled();
         await page.locator('#confirmDeleteCard').click();
         await expect.poll(() => cardsOf(idCustomer), { timeout: 30000 }).toBe(0);
+        test.skip(!isCustomersApiReadable(), CUSTOMERS_SKIP_REASON);
+        expect(moneiPaymentMethods(moneiCustomerId)).not.toContain(token);
     });
 });
 
@@ -230,6 +236,7 @@ test.describe('customers: deleting the buyer', () => {
     };
 
     test('a customer delete deletes the MONEI customer and the saved cards', async () => {
+        test.skip(!isCustomersApiReadable(), CUSTOMERS_SKIP_REASON);
         const { idCustomer, moneiCustomerId } = linkedCustomer();
         expect(moneiCustomerStatus(moneiCustomerId)).toBe(200);
 
@@ -271,6 +278,7 @@ test.describe('customers: deleting the buyer', () => {
     });
 
     test('a psgdpr erasure by email erases registered and guest accounts with that email', async () => {
+        test.skip(!isCustomersApiReadable(), CUSTOMERS_SKIP_REASON);
         const email = `e2e-monei-gdpr-${Date.now()}@example.com`;
         const registered = linkedCustomer(email);
         const guest = createPsCustomer(email, true);
