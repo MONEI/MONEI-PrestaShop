@@ -11,6 +11,7 @@ use PsMonei\Repository\ConfigurationStore;
 use PsMonei\Repository\CustomerMappingStore;
 use PsMonei\Service\Agent\AgentAttemptStore;
 use PsMonei\Service\Agent\AgentFeed;
+use PsMonei\Service\Agent\AgentOrder;
 use PsMonei\Service\Agent\AgentRegistration;
 use PsMonei\Service\Agent\PrestaShopAgentShop;
 use PsMonei\Service\LockService;
@@ -1475,12 +1476,7 @@ class Monei extends PaymentModule
      */
     private static function canNestLocks(): bool
     {
-        $version = (string) Db::getInstance()->getVersion();
-        preg_match_all('/\d+\.\d+\.\d+/', $version, $numbers);
-        // MariaDB may report "5.5.5-10.6.12-MariaDB": its own version comes last.
-        $number = (string) end($numbers[0]);
-
-        return version_compare($number, stripos($version, 'mariadb') !== false ? '10.0.2' : '5.7.5', '>=');
+        return AgentOrder::canNestLocks((string) Db::getInstance()->getVersion());
     }
 
     /**

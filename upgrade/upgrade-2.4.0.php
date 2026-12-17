@@ -22,18 +22,42 @@ function upgrade_module_2_4_0($module)
             return false;
         }
 
-        // Checked on every shop, as upgrade-2.1.0.php does: registerHook() answers
-        // false for a hook that is already attached, so judge the outcome.
-        foreach (Shop::getShops(true, null, true) as $idShop) {
-            if (Hook::isModuleRegisteredOnHook($module, 'actionDispatcherBefore', (int) $idShop)) {
-                continue;
-            }
-            $module->registerHook('actionDispatcherBefore', [(int) $idShop]);
-            if (!Hook::isModuleRegisteredOnHook($module, 'actionDispatcherBefore', (int) $idShop)) {
-                Monei::logError('[MONEI] Upgrade to 2.4.0 could not register hook actionDispatcherBefore');
+        // ⚠️ Hook::registerHook() deletes the module's module_shop row on every shop
+        // in its list that is inactive or hidden from the employee running the
+        // upgrade, which turns MONEI off there (upgrade-2.2.0.php). Keep the rows as
+        // they are now and put back any that it removes.
+        $db = Db::getInstance();
+        $moduleShops = $db->executeS(
+            'SELECT * FROM `' . _DB_PREFIX_ . 'module_shop` WHERE `id_module` = ' . (int) $module->id,
+            true,
+            false
+        );
+        if (!is_array($moduleShops)) {
+            Monei::logError('[MONEI] Upgrade to 2.4.0 could not read the module shops');
 
-                return false;
-            }
+            return false;
+        }
+
+        // Every shop, not Shop::getShops(): an inactive shop also serves the feed once it is back.
+        $shopIds = array_map('intval', Shop::getCompleteListOfShopsID());
+        $missingOn = static function () use ($module, $shopIds) {
+            return array_values(array_filter($shopIds, static function ($idShop) use ($module) {
+                return !Hook::isModuleRegisteredOnHook($module, 'actionDispatcherBefore', $idShop);
+            }));
+        };
+
+        $missing = $missingOn();
+        if ($missing) {
+            // registerHook() answers false for a hook already attached; the check below decides.
+            $module->registerHook('actionDispatcherBefore', $missing);
+        }
+        foreach ($moduleShops as $row) {
+            $db->insert('module_shop', $row, false, false, Db::INSERT_IGNORE);
+        }
+        if ($missingOn()) {
+            Monei::logError('[MONEI] Upgrade to 2.4.0 could not register hook actionDispatcherBefore');
+
+            return false;
         }
 
         Monei::logDebug('[MONEI] Upgrade to 2.4.0 completed successfully');

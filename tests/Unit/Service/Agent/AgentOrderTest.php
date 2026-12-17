@@ -896,6 +896,26 @@ class AgentOrderTest extends TestCase
         $this->assertNotSame(AgentOrder::callbackLockName(self::CHECKOUT), AgentOrder::callbackLockName(strtoupper(self::CHECKOUT)));
     }
 
+    /**
+     * @dataProvider serverVersions
+     */
+    public function testOnlyAServerThatKeepsAHeldLockCanSellThroughAgents(string $version, bool $expected): void
+    {
+        // Bug caught: a distribution suffix is read as the version, so a supported
+        // Ubuntu MySQL refuses agent sales, or an old server loses the checkout lock.
+        $this->assertSame($expected, AgentOrder::canNestLocks($version));
+    }
+
+    public function serverVersions(): array
+    {
+        return [
+            'Ubuntu MySQL 8' => ['8.0.36-0ubuntu0.22.04.1', true],
+            'MySQL 5.7.4' => ['5.7.4-log', false],
+            'MariaDB behind the 5.5.5 prefix' => ['5.5.5-10.6.12-MariaDB', true],
+            'MariaDB 10.0.1' => ['10.0.1-MariaDB-1~trusty', false],
+        ];
+    }
+
     public function testTheFingerprintHoldsTheCarrierAndIgnoresLineOrder(): void
     {
         // Bug caught (test 24): two carriers at one price pass the lines check, or a

@@ -186,4 +186,28 @@ class AgentWiringTest extends TestCase
         $this->assertStringContainsString("'DROPTABLEIFEXISTS`'._DB_PREFIX_.'monei2_agent_checkout`;'", $sql);
         $this->assertStringContainsString("'DROPTABLEIFEXISTS`'._DB_PREFIX_.'monei2_agent_attempt`;'", $sql);
     }
+
+    /**
+     * Bug: with the shop's SQL cache on, a stored GET_LOCK answer lets two agent
+     * callbacks of one checkout run at once, or refuses its lock forever.
+     */
+    public function testNoLockQueryReadsTheSqlCache(): void
+    {
+        $lock = $this->code('src/Service/LockService.php');
+
+        $this->assertSame(3, substr_count($lock, '->getValue($sql,false)'));
+        $this->assertStringNotContainsString('->getValue($sql)', $lock);
+    }
+
+    /**
+     * Bug: on PrestaShop 8.0 to 8.2.1, an agent call in maintenance mode calls a core
+     * helper that does not exist and dies instead of answering JSON 503.
+     */
+    public function testTheMaintenanceBypassHelperIsCalledOnlyWhereCoreHasIt(): void
+    {
+        $controller = $this->code('src/Controller/AgentModuleFrontController.php');
+
+        $this->assertStringContainsString("method_exists(\\Tools::class,'isAllowedToBypassMaintenance')&&\\Tools::isAllowedToBypassMaintenance()", $controller);
+        $this->assertSame(1, substr_count($controller, 'isAllowedToBypassMaintenance()'));
+    }
 }

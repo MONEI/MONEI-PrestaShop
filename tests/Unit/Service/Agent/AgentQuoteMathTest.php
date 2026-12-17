@@ -179,6 +179,23 @@ class AgentQuoteMathTest extends TestCase
         ], $quote);
     }
 
+    /**
+     * Bug: rounding puts more of the discount on the last line than it holds, so a
+     * valid cart (five 0.01 lines, a 0.02 rule) gets 422 and the agent sees 503.
+     */
+    public function testARoundingRemainderLargerThanTheLastLineMovesToTheLinesBefore(): void
+    {
+        $lines = [];
+        foreach (['1', '2', '3', '4', '5'] as $id) {
+            $lines[] = ['id' => $id, 'title' => 'Sticker ' . $id, 'quantity' => 1, 'net' => 1, 'tax' => 0];
+        }
+
+        $quote = AgentQuoteMath::build($lines, [], null, ['discount' => 2, 'discountTax' => 0, 'total' => 3], 'EUR', []);
+
+        $this->assertSame([0, 1, 1, 1, 0], array_column($quote['lines'], 'amountTotal'));
+        $this->assertSame(['subtotal' => 3, 'tax' => 0, 'shipping' => 0, 'total' => 3], $quote['totals']);
+    }
+
     private static function contractOptions(): array
     {
         return [

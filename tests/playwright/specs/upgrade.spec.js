@@ -159,6 +159,9 @@ test.describe('upgrade to 2.4.0', () => {
                     "WHERE h.name = 'actionDispatcherBefore' AND m.name = 'monei';"
             );
             expect(feedHookShops()).toBe('NULL');
+            // Bug caught: a shop that is inactive during the upgrade never gets the
+            // feed hook, or registerHook() drops its module_shop row and turns MONEI off.
+            mysql('UPDATE ps_shop SET active = 0 WHERE id_shop = 2;');
 
             upgradeModule();
 
@@ -167,6 +170,11 @@ test.describe('upgrade to 2.4.0', () => {
             // Bug caught: install() alone registers the hook, so an upgraded shop
             // serves no feed. The dev stack has shops 1 and 2.
             expect(feedHookShops()).toBe('1,2');
+            expect(
+                mysql(
+                    "SELECT COUNT(*) FROM ps_module_shop ms JOIN ps_module m USING (id_module) WHERE m.name = 'monei' AND ms.id_shop = 2;"
+                )
+            ).toBe('1');
             // A case-insensitive key would make ucs_a… and ucs_A… one checkout.
             AGENT_TABLES.forEach((table) =>
                 expect(checkoutIdKeyCollation(table), `${table} should key on ascii_bin`).toBe(
@@ -176,6 +184,7 @@ test.describe('upgrade to 2.4.0', () => {
             // Agent sales change what MONEI advertises, so a merchant opts in.
             expect(mysql(`SELECT COUNT(*) FROM ps_configuration WHERE ${AGENT_CONFIG};`)).toBe('0');
         } finally {
+            mysql('UPDATE ps_shop SET active = 1 WHERE id_shop = 2;');
             mysql(
                 `DELETE FROM ps_configuration WHERE ${AGENT_CONFIG}; INSERT INTO ps_configuration SELECT * FROM spec_agent_config;` +
                     ' DROP TABLE spec_agent_config;'

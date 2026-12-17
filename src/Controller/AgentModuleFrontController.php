@@ -67,7 +67,9 @@ abstract class AgentModuleFrontController extends \ModuleFrontController
             return;
         }
         $allowedIps = array_map('trim', explode(',', (string) \Configuration::get('PS_MAINTENANCE_IP')));
-        if (\Tools::isAllowedToBypassMaintenance() || IpUtils::checkIp(\Tools::getRemoteAddr(), $allowedIps)) {
+        // Tools::isAllowedToBypassMaintenance() first ships in PrestaShop 8.2.2.
+        $isBypassAllowed = method_exists(\Tools::class, 'isAllowedToBypassMaintenance') && \Tools::isAllowedToBypassMaintenance();
+        if ($isBypassAllowed || IpUtils::checkIp(\Tools::getRemoteAddr(), $allowedIps)) {
             return;
         }
 

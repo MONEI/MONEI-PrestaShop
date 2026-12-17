@@ -63,6 +63,24 @@ final class AgentOrder
     }
 
     /**
+     * MySQL before 5.7.5 and MariaDB before 10.0.2 release a held lock on the next
+     * GET_LOCK, and the callback holds the checkout lock while the order code takes
+     * its payment lock.
+     *
+     * @param string $serverVersion as SELECT VERSION() answers, e.g. "8.0.36-0ubuntu0.22.04.1"
+     */
+    public static function canNestLocks(string $serverVersion): bool
+    {
+        $isMariaDb = stripos($serverVersion, 'mariadb') !== false;
+        // MariaDB's own version is the one before "-MariaDB"; a "5.5.5-" prefix comes first.
+        if (!preg_match($isMariaDb ? '/(\d+\.\d+\.\d+)-MariaDB/i' : '/^(\d+\.\d+\.\d+)/', $serverVersion, $match)) {
+            return false;
+        }
+
+        return version_compare($match[1], $isMariaDb ? '10.0.2' : '5.7.5', '>=');
+    }
+
+    /**
      * The lines fingerprint of plan Decision 11: the sorted lines and the delivery
      * option, so two carriers at one price give two fingerprints.
      *

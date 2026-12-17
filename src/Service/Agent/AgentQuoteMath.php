@@ -112,8 +112,9 @@ final class AgentQuoteMath
 
     /**
      * Take a discount off the amounts pro rata, with the remainder on the last
-     * positive amount (plan Decision 2). Nets carry the net discount and taxes its
-     * tax, so a line without tax keeps a tax of 0.
+     * positive amount, or on the amounts before it when the last cannot hold it
+     * (plan Decision 2). Nets carry the net discount and taxes its tax, so a line
+     * without tax keeps a tax of 0.
      *
      * @param int[] $amounts
      *
@@ -137,6 +138,17 @@ final class AgentQuoteMath
             $given += $share;
         }
         $amounts[$last] -= $discount - $given;
+        // Rounded shares can leave the last amount more remainder than it holds.
+        foreach ($amounts as $i => $amount) {
+            if ($amounts[$last] >= 0) {
+                break;
+            }
+            if ($i !== $last && $amount > 0) {
+                $moved = min($amount, -$amounts[$last]);
+                $amounts[$i] -= $moved;
+                $amounts[$last] += $moved;
+            }
+        }
 
         return $amounts;
     }
