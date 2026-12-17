@@ -28,6 +28,11 @@ interface AgentShopInterface
     public function priceQuote(array $request): ?array;
 
     /**
+     * The ISO code of the currency a new cart is made in, read with no write.
+     */
+    public function shopCurrency(): string;
+
+    /**
      * @param string $instrument card or bizum
      */
     public function isMethodEnabled(string $instrument): bool;

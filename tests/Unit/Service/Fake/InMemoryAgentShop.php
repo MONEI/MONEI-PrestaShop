@@ -86,6 +86,13 @@ final class InMemoryAgentShop implements AgentShopInterface, AgentAttemptStoreIn
         return $this->quoteOf($request);
     }
 
+    public function shopCurrency(): string
+    {
+        $this->call('shopCurrency');
+
+        return $this->currency;
+    }
+
     public function isMethodEnabled(string $instrument): bool
     {
         $this->call('isMethodEnabled');

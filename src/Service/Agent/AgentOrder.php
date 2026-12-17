@@ -13,7 +13,8 @@ use PsMonei\Exception\MoneiException;
  * Each checkout has one order cart, bound by its first order, and its orderRef
  * stays the same for every attempt. An attempt is reserved under a unique key
  * before its create, so one attempt sends at most one create. A new attempt starts
- * only when the latest earlier attempt is closed.
+ * only when the latest earlier attempt that is neither blocked nor without a
+ * payment is closed (v1.2.1 Closed attempt).
  *
  * Every answer is `{status, body}`: the HTTP status and the JSON body. Every 200
  * body has the key order of the v1.2 example answers.
@@ -199,7 +200,8 @@ final class AgentOrder
 
     private function callbackVerdict(array $checkout, array $row, int $attempt, string $status): string
     {
-        if (!in_array($status, ['SUCCEEDED', 'AUTHORIZED'], true)) {
+        // PAID_OUT follows SUCCEEDED: the payout of a held payment stays held.
+        if (!in_array($status, ['SUCCEEDED', 'AUTHORIZED', 'PAID_OUT'], true)) {
             return 'apply';
         }
 
@@ -268,7 +270,8 @@ final class AgentOrder
             }
         }
 
-        if (!self::isSupportedCurrency($request['currency'])) {
+        // The buyer accepted a quote in a shop currency that has changed since.
+        if (!self::isSupportedCurrency($request['currency']) || !self::isSupportedCurrency($this->shop->shopCurrency())) {
             return self::answer(200, ['error' => 'total_changed']);
         }
         if (!$this->shop->isMethodEnabled(isset($request['sessionId']) ? 'card' : 'bizum')) {
@@ -333,20 +336,26 @@ final class AgentOrder
             return self::refusal('pending_processing', $orderRef);
         }
 
-        $earlier = null;
-        $hasEarlier = false;
-        foreach ($attempts as $row) {
-            if ($row['attempt'] > $attempt) {
-                return self::refusal('pending_processing', $orderRef);
-            }
-            if ($row['attempt'] < $attempt) {
-                $hasEarlier = true;
-                if ($row['state'] !== 'blocked') {
-                    $earlier = $row;
-                }
-            }
+        if (max(array_column($attempts, 'attempt') ?: [0]) > $attempt) {
+            return self::refusal('pending_processing', $orderRef);
         }
-        if ($hasEarlier && $earlier === null) {
+
+        // v1.2.1 Closed attempt: a blocked attempt, or one with no payment, says
+        // nothing about the attempts before it.
+        $earlier = null;
+        $isBlocked = false;
+        foreach (array_reverse($attempts) as $row) {
+            if ($row['attempt'] >= $attempt) {
+                continue;
+            }
+            if ($row['state'] !== 'blocked' && !$this->hasNoPayment($row)) {
+                $earlier = $row;
+
+                break;
+            }
+            $isBlocked = $isBlocked || $row['state'] === 'blocked';
+        }
+        if ($earlier === null && $isBlocked) {
             // MONEI saw a payment for this orderRef that the shop has no record of.
             return self::refusal('pending_processing', $orderRef);
         }
@@ -365,18 +374,29 @@ final class AgentOrder
     }
 
     /**
+     * The attempt sent no create, its create got create_failed, or it has no known
+     * payment past the cutoff.
+     */
+    private function hasNoPayment(array $row): bool
+    {
+        $result = $row['result'] ?? [];
+        if (in_array($row['state'], ['creating', 'unknown'], true)) {
+            return ($result['sent'] ?? true) === false || $this->now() >= $row['startedAt'] + self::CLOSE_AFTER;
+        }
+
+        return !isset($result['paymentId']) && ($result['error'] ?? null) === 'create_failed';
+    }
+
+    /**
+     * @param array $row an attempt that is neither blocked nor without a payment
+     *
      * @return string|null null when the attempt is closed, else already_paid or pending_processing
      */
     private function openAttemptCode(array $row): ?string
     {
-        $result = $row['result'] ?? [];
-        $paymentId = $result['paymentId'] ?? null;
-        if ($paymentId === null) {
-            $isClosed = ($result['sent'] ?? true) === false
-                || ($result['error'] ?? null) === 'create_failed'
-                || $this->now() >= $row['startedAt'] + self::CLOSE_AFTER;
-
-            return $isClosed ? null : 'pending_processing';
+        $paymentId = $row['result']['paymentId'] ?? null;
+        if ($paymentId === null || in_array($row['state'], ['creating', 'unknown'], true)) {
+            return 'pending_processing';
         }
 
         try {

@@ -78,6 +78,11 @@ class PrestaShopAgentShop implements AgentShopInterface
         }
     }
 
+    public function shopCurrency(): string
+    {
+        return (string) (new \Currency((int) \Configuration::get('PS_CURRENCY_DEFAULT')))->iso_code;
+    }
+
     public function isMethodEnabled(string $instrument): bool
     {
         return (bool) \Configuration::get($instrument === 'card' ? 'MONEI_ALLOW_CARD' : 'MONEI_ALLOW_BIZUM');

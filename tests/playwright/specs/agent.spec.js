@@ -1293,6 +1293,22 @@ test.describe('agent seller: quote and order routes', () => {
                     expect(await order.text()).toBe('{"error":"total_changed"}');
                     expect(checkoutRow(fresh).idCart).toBeNull();
                     expect(attemptRows(fresh)).toBe('');
+
+                    // v1.2.1: an order in a supported currency is refused too.
+                    const inEuro = newCheckoutId();
+                    const euroOrder = await post(
+                        request,
+                        'order',
+                        orderBody({
+                            id: inEuro,
+                            address: MADRID,
+                            selected: CARRIER,
+                            expectedTotal: quote.body.totals.total,
+                        })
+                    );
+                    expect(await euroOrder.text()).toBe('{"error":"total_changed"}');
+                    expect(checkoutRow(inEuro).idCart).toBeNull();
+                    expect(attemptRows(inEuro)).toBe('');
                 }
             } finally {
                 setEverywhere('PS_CURRENCY_DEFAULT', '1');

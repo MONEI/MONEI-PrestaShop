@@ -309,6 +309,61 @@ class AgentOrderTest extends TestCase
     }
 
     /**
+     * @dataProvider attemptsWithNoPayment
+     */
+    public function testAnAttemptWithNoPaymentCannotHideThePaymentBeforeIt(\Exception $outcome, int $wait): void
+    {
+        // Bug caught (v1.2.1 Closed attempt, test 26): attempt 2 hides attempt 1's
+        // open payment and a second charge is created.
+        $this->body();
+        $this->shop->outcomes[] = $outcome;
+        $this->body(['attempt' => 2]);
+        $this->shop->now += $wait;
+        $this->shop->payments['pay_1'] = ['status' => 'PENDING', 'next_action' => new PaymentNextAction(['type' => 'CHALLENGE'])];
+        $next = ['attempt' => 3, 'submitBefore' => $this->shop->now + 300];
+
+        $this->assertSame('{"error":"pending_processing","orderRef":"1234"}', self::json($this->body($next)));
+
+        $this->shop->payments['pay_1'] = ['status' => 'FAILED'];
+        $this->assertSame('pay_3', $this->body($next)['paymentId']);
+    }
+
+    public function attemptsWithNoPayment(): array
+    {
+        return [
+            'it sent no create' => [new MoneiException('The payment request is not valid', MoneiException::PAYMENT_REQUEST_NOT_VALID), 0],
+            'its create got create_failed' => [new ApiException('Bad Request', 400, [], '{"status":"BadRequestError","statusCode":400,"message":"Bad request"}'), 0],
+            'no known payment past the cutoff' => [new ApiException('timeout', 0), 600],
+        ];
+    }
+
+    /**
+     * @dataProvider blockedWithNoPayment
+     */
+    public function testABlockedAttemptBesideOneWithNoPaymentKeepsNewAttemptsWaiting(array $first, array $second): void
+    {
+        // Bug caught (v1.2.1 Closed attempt, test 26): the attempt with no payment is
+        // taken as closed, and a payment starts beside the one MONEI holds for this
+        // orderRef.
+        $this->shop->bindCheckout(self::CHECKOUT, 'test');
+        $this->shop->seedAttempt(self::CHECKOUT, 1, $first[0], $first[1]);
+        $this->shop->seedAttempt(self::CHECKOUT, 2, $second[0], $second[1]);
+
+        $this->assertSame('{"error":"pending_processing","orderRef":"1234"}', self::json($this->body(['attempt' => 3])));
+        $this->assertSame([], $this->shop->creates);
+    }
+
+    public function blockedWithNoPayment(): array
+    {
+        $blocked = ['blocked', ['error' => 'pending_processing', 'orderRef' => '1234']];
+
+        return [
+            'no create, then a duplicate refusal' => [['unknown', ['error' => 'unknown', 'orderRef' => '1234', 'sent' => false]], $blocked],
+            'a duplicate refusal, then create_failed' => [$blocked, ['finished', ['error' => 'create_failed', 'code' => 'BadRequestError', 'statusCode' => '400']]],
+        ];
+    }
+
+    /**
      * @dataProvider cancelledOrders
      */
     public function testACancelledOrderRefusesANewAttemptOnlyWhenNoEarlierPaymentCanCharge(array $payment, string $expected): void
@@ -440,6 +495,27 @@ class AgentOrderTest extends TestCase
         $this->assertSame($stored, $this->body(['attempt' => 3, 'currency' => 'JPY']));
     }
 
+    public function testAnOrderInAShopWhoseCurrencyIsNotSupportedAnswersTotalChanged(): void
+    {
+        // Bug caught (v1.2.1, test 28): a shop that changed to JPY saves an order on
+        // the deadline path, or answers method_unavailable for an order the buyer
+        // can never pay. A stored attempt still replays.
+        $this->body();
+        $this->shop->currency = 'JPY';
+        $this->shop->calls = [];
+
+        $this->assertSame('pay_1', $this->body()['paymentId']);
+
+        $this->shop->methods['card'] = false;
+        $this->assertSame('{"error":"total_changed"}', self::json($this->body(['agentCheckoutId' => 'ucs_gateway_off'])));
+        $this->shop->methods['card'] = true;
+        $this->shop->now = self::NOW + 300;
+        $this->assertSame('{"error":"total_changed"}', self::json($this->body(['agentCheckoutId' => 'ucs_deadline_passed'])));
+
+        $this->assertSame([], array_intersect(['bindCheckout', 'rebuildOrderCart', 'reserve', 'sendPayment'], $this->shop->calls));
+        $this->assertCount(1, $this->shop->creates);
+    }
+
     public function testOnlyTheSevenV12CurrenciesAreSupported(): void
     {
         // Bug caught (test 28): a decimals check lets JOD through, or a v1.2
@@ -450,6 +526,17 @@ class AgentOrderTest extends TestCase
         foreach (['JPY', 'JOD', 'NOK', 'eur'] as $iso) {
             $this->assertFalse(AgentOrder::isSupportedCurrency($iso), $iso);
         }
+    }
+
+    public function testThePayoutOfAHeldPaymentStaysHeld(): void
+    {
+        // Bug caught (v1.2.1: PAID_OUT follows SUCCEEDED): the payout callback of a
+        // held payment makes an order in the error state on the checkout's cart.
+        $first = $this->body();
+        $this->body(['attempt' => 2, 'lines' => [['id' => '43', 'quantity' => 2]], 'expectedTotal' => 1815]);
+
+        $this->assertSame('hold', $this->orders->rememberCallback($this->payment($first, 1, 'SUCCEEDED')));
+        $this->assertSame('hold', $this->orders->rememberCallback($this->payment($first, 1, 'PAID_OUT')));
     }
 
     public function testASecondCallForAnAttemptReservedDuringTheLockWaitAnswersInFlightThenUnknown(): void
@@ -704,7 +791,10 @@ class AgentOrderTest extends TestCase
         $this->body(['attempt' => 2]);
 
         $this->shop->orders[1] = self::order(['paymentId' => 'pay_1']);
-        $this->assertFalse($this->body(['attempt' => 2])['orderPaid']);
+        $this->assertSame(
+            '{"paymentId":"pay_2","amount":3025,"currency":"EUR","orderRef":"1234","orderPaid":false,"orderUrl":"' . self::ORDER_URL . '"}',
+            self::json($this->body(['attempt' => 2]))
+        );
 
         $this->shop->orders[1] = self::order(['paymentId' => null]);
         $this->assertTrue($this->body(['attempt' => 2])['orderPaid']);
