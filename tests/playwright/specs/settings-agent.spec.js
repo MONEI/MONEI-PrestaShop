@@ -1,7 +1,13 @@
 const { test, expect } = require('../utils/test');
 const { openModuleConfiguration } = require('../utils/admin');
 const { baseUrl } = require('../utils/env');
-const { mysql, psEval } = require('../utils/ps-cli');
+const {
+    countRegisteredAgentShops,
+    mysql,
+    psEval,
+    restoreConfig,
+    snapshotConfig,
+} = require('../utils/ps-cli');
 
 /**
  * "Sell through AI agents" on the module settings page, against the MONEI dev API:
@@ -42,29 +48,6 @@ const RECONNECT = 'Reconnect with MONEI to sell through AI agents';
 
 const php64 = (value) =>
     `json_decode(base64_decode('${Buffer.from(JSON.stringify(value)).toString('base64')}'), true)`;
-
-let snapshots = 0;
-
-/**
- * Copy the rows to a table of their own. The keys stay inside MySQL, so they
- * never pass through a command line or a test report.
- *
- * @return {string} the table restoreConfig() needs
- */
-const snapshotConfig = (names) => {
-    snapshots += 1;
-    const table = `ps_e2e_agent_config_${snapshots}`;
-    mysql(
-        `DROP TABLE IF EXISTS ${table}; CREATE TABLE ${table} AS SELECT * FROM ps_configuration WHERE name IN ('${names.join("','")}');`
-    );
-
-    return table;
-};
-
-const restoreConfig = (names, table) =>
-    mysql(
-        `DELETE FROM ps_configuration WHERE name IN ('${names.join("','")}'); INSERT INTO ps_configuration SELECT * FROM ${table}; DROP TABLE ${table};`
-    );
 
 const setShopValue = (name, value, shop) =>
     psEval(`Configuration::updateValue('${name}', ${php64(value)}, false, 1, ${shop});`);
@@ -113,12 +96,11 @@ const profileStatus = async (request, url) =>
 
 test.describe('settings: sell through AI agents', () => {
     let configTable;
-    // Set only when no shop was registered: afterAll runs also when beforeAll fails,
+    // Set only when no AgentShop was enabled: afterAll runs also when beforeAll fails,
     // and must not disable an AgentShop this spec did not register.
     let isCleanStart = false;
 
     test.beforeAll(() => {
-        configTable = snapshotConfig(CONFIG);
         // Shops 1 and 2 have their own Connect test keys, in test mode.
         for (const shop of [1, 2]) {
             expect(
@@ -127,12 +109,9 @@ test.describe('settings: sell through AI agents', () => {
                 )
             ).toBe('mk_48');
         }
-        // A Disconnect leaves '0' and empty rows, which read as never registered.
-        expect(
-            mysql(
-                "SELECT COUNT(*) FROM ps_configuration WHERE name LIKE 'MONEI\\_AGENT\\_%' AND name <> 'MONEI_AGENT_AVAILABILITY' AND IFNULL(value, '') NOT IN ('', '0');"
-            )
-        ).toBe('0');
+        // A toggle off and a Disconnect leave rows of an AgentShop disabled at MONEI.
+        expect(countRegisteredAgentShops()).toBe('0');
+        configTable = snapshotConfig(CONFIG);
         isCleanStart = true;
     });
 

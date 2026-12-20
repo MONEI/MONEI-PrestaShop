@@ -2,7 +2,15 @@ const crypto = require('crypto');
 const { test, expect } = require('../utils/test');
 const { login, moduleConfigureUrl, openModuleConfiguration } = require('../utils/admin');
 const { ADMIN_PATH, baseUrl } = require('../utils/env');
-const { getConfig, mysql, psEval, setConfig } = require('../utils/ps-cli');
+const {
+    countRegisteredAgentShops,
+    getConfig,
+    mysql,
+    psEval,
+    restoreConfig,
+    setConfig,
+    snapshotConfig,
+} = require('../utils/ps-cli');
 
 /**
  * Connect with MONEI: the admin checks of the start and disconnect branches of
@@ -42,6 +50,13 @@ const FAKE_LIVE = {
  * a Connect key (mk_), so the rows about manual keys set one; nothing sends it.
  */
 const MANUAL_TEST_KEY = 'pk_test_e2e_not_a_key';
+
+// The rows a Disconnect writes for AI agent sales, per shop.
+const AGENT_ROWS = [
+    'MONEI_AGENT_ENABLED',
+    'MONEI_AGENT_REGISTRATION_TEST',
+    'MONEI_AGENT_REGISTRATION_LIVE',
+];
 
 /**
  * Names of the stored connect states.
@@ -531,6 +546,10 @@ test.describe('Connect with MONEI', () => {
     });
 
     test('Disconnect clears the connected mode and keeps a manual one', async ({ page }) => {
+        // Disconnect disables every AgentShop of the shop at MONEI. A registration in
+        // use is not this row's to take down.
+        expect(countRegisteredAgentShops(), 'no AgentShop is enabled').toBe('0');
+        const agentRows = snapshotConfig(AGENT_ROWS);
         const restore = keep([
             ...CREDENTIALS,
             'MONEI_SIGNING_SECRET',
@@ -559,6 +578,7 @@ test.describe('Connect with MONEI', () => {
             );
         } finally {
             restore();
+            restoreConfig(AGENT_ROWS, agentRows);
         }
     });
 
