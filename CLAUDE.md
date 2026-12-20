@@ -239,6 +239,9 @@ $paymentService = Monei::getService('monei.service.payment');
   first order binds the order cart; every attempt reuses it, so `orderRef` stays
   the same. The visitor's cart and cookie are never touched. The guest is made
   even with guest checkout off (`Customer::add()` refuses one then).
+- A checkout belongs to the shop that made it. The quote and order routes of
+  another shop answer 400 for it (`AgentOrder`, through `shopId()`); the callback
+  does not check the shop.
 - Automatic (code-less) cart rules are priced in: core re-adds them in
   `validateOrder`. `AgentQuoteMath` folds the discount into the line amounts.
 - Agent payments are always SALE, whatever `MONEI_PAYMENT_ACTION` says.

@@ -83,6 +83,11 @@ class PrestaShopAgentShop implements AgentShopInterface
         }
     }
 
+    public function shopId(): int
+    {
+        return (int) $this->context->shop->id;
+    }
+
     public function shopCurrency(): string
     {
         return (string) (new \Currency((int) \Configuration::get('PS_CURRENCY_DEFAULT')))->iso_code;

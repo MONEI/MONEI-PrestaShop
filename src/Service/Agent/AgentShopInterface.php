@@ -28,6 +28,11 @@ interface AgentShopInterface
     public function priceQuote(array $request): ?array;
 
     /**
+     * The shop that serves the request: a checkout of another shop is refused.
+     */
+    public function shopId(): int;
+
+    /**
      * The ISO code of the currency a new cart is made in, read with no write.
      */
     public function shopCurrency(): string;

@@ -24,6 +24,8 @@ final class InMemoryAgentShop implements AgentShopInterface, AgentAttemptStoreIn
 {
     /** @var int */
     public $now = 1796040000;
+    /** @var int The shop that serves the request */
+    public $idShop = 1;
     /** @var string The shop's default currency */
     public $currency = 'EUR';
     /** @var array<string, array{title: string, net: int, tax: int, stock: int, virtual?: bool}> Unit amounts */
@@ -86,6 +88,13 @@ final class InMemoryAgentShop implements AgentShopInterface, AgentAttemptStoreIn
         $this->call('priceQuote');
 
         return $this->quoteOf($request);
+    }
+
+    public function shopId(): int
+    {
+        $this->call('shopId');
+
+        return $this->idShop;
     }
 
     public function shopCurrency(): string
@@ -196,7 +205,7 @@ final class InMemoryAgentShop implements AgentShopInterface, AgentAttemptStoreIn
     public function bindCheckout(string $checkoutId, string $mode): array
     {
         $this->call('bindCheckout');
-        $checkout = $this->checkouts[$checkoutId] ?? ['checkoutId' => $checkoutId, 'mode' => $mode, 'idCart' => null, 'orderRef' => null];
+        $checkout = $this->checkouts[$checkoutId] ?? ['checkoutId' => $checkoutId, 'mode' => $mode, 'idCart' => null, 'orderRef' => null, 'idShop' => $this->idShop];
         if ($checkout['idCart'] === null) {
             $checkout['idCart'] = count($this->checkouts) + 1;
             // All digits, so an orderRef cast to an integer shows in the JSON.

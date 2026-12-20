@@ -369,6 +369,9 @@ Known limits:
   browser tabs, agents can stop seeing your shop while the
   settings show it as registered. Turn **Sell through AI agents** off and on
   again to repair it.
+- In a multistore install, a change of the MONEI keys (connect, manual keys or
+  Disconnect) in the context of a shop group or of all shops does not update the
+  agent registrations of the shops. Change the keys in the context of each shop.
 
 ## Developer Hooks
 
@@ -377,8 +380,11 @@ The MONEI module provides hooks that allow you to customize the payment flow and
 ### Available Hooks
 
 Both hooks also run for AI agent payments. MONEI calls the shop for those, so no
-shopper cookie or session exists: `$_COOKIE` is empty, `payment_method` is `card`
-or `bizum`, and the metadata also holds `agentCheckoutId` and `attempt`.
+shopper cookie or session exists: `$_COOKIE` is empty and `payment_method` is
+`card` or `bizum`. `actionMoneiBeforePaymentCreate` runs before the module adds
+`agentCheckoutId` and `attempt` to the metadata, so the hook cannot read or set
+them. In `actionMoneiAfterOrderCreate`, `$params['payment']->getMetadata()`
+holds both for an agent payment.
 
 #### actionMoneiBeforePaymentCreate
 
@@ -386,7 +392,7 @@ Executed before creating a payment in MONEI API. This hook allows you to add cus
 
 **Parameters:**
 - `cart` (Cart) - The shopping cart object
-- `metadata` (stdClass) - Payment metadata object (passed by reference)
+- `metadata` (stdClass) - Payment metadata object (passed by reference). It holds `cart_id`, `shop_id` and `shop_name`
 - `payment_method` (string) - Selected payment method (e.g., 'card', 'bizum', 'paypal')
 
 **Example usage:**

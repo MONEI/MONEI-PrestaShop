@@ -7,9 +7,9 @@ namespace PsMonei\Service\Agent;
  * monei2_agent_attempt.
  *
  * A checkout is array{checkoutId: string, mode: string, idCart: int|null,
- * orderRef: string|null}: idCart is the order cart, null until the first
- * agent.order binds it, and orderRef is its MONEI orderId. mode is the request mode
- * at the bind.
+ * orderRef: string|null, idShop: int}: idCart is the order cart, null until the
+ * first agent.order binds it, and orderRef is its MONEI orderId. mode is the
+ * request mode at the bind. idShop is the shop whose quote or order made it.
  *
  * An attempt is array{attempt: int, amount: int, currency: string, linesHash:
  * string, state: string, startedAt: int, result: array|null}. state is creating,

@@ -98,6 +98,27 @@ class AgentOrderTest extends TestCase
         $this->assertCount(1, $this->shop->creates);
     }
 
+    public function testAnotherShopsCheckoutIsRefusedWithNothingReadOrWritten(): void
+    {
+        // Bug caught: a request signed for shop 2 with a checkout id of shop 1
+        // replays shop 1's payment and order page, or reprices or charges its carts.
+        $first = $this->body();
+        $this->shop->orders[1] = self::order(['paymentId' => $first['paymentId']]);
+        $this->shop->idShop = 2;
+        $this->shop->calls = [];
+
+        $refused = ['status' => 400, 'body' => ['error' => 'request']];
+        $this->assertSame($refused, $this->orders->submit($this->request(), 'test'));
+        $this->assertSame($refused, $this->orders->submit($this->request(['attempt' => 2]), 'test'));
+        $this->assertSame($refused, $this->orders->quote($this->quoteRequest(), 'test'));
+        $this->assertSame([], array_intersect(['priceQuote', 'bindCheckout', 'rebuildOrderCart', 'reserve', 'sendPayment', 'findOrder'], $this->shop->calls));
+        $this->assertSame([1], array_keys($this->shop->attemptRows[self::CHECKOUT]));
+
+        $this->shop->idShop = 1;
+        $this->assertTrue($this->body()['orderPaid']);
+        $this->assertCount(1, $this->shop->creates);
+    }
+
     public function testAWrongTotalCurrencyOrStockRefusesBeforeCreate(): void
     {
         // Bug caught (item 3): a payment starts at a price or in a currency the buyer

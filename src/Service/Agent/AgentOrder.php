@@ -122,11 +122,18 @@ final class AgentOrder
         }
 
         $quote = null;
-        $isLocked = $this->shop->withLock(self::callbackLockName($request['agentCheckoutId']), self::QUOTE_LOCK_WAIT, function () use ($request, &$quote) {
-            $quote = $this->shop->priceQuote($request);
+        $isOtherShop = false;
+        $isLocked = $this->shop->withLock(self::callbackLockName($request['agentCheckoutId']), self::QUOTE_LOCK_WAIT, function () use ($request, &$quote, &$isOtherShop) {
+            $isOtherShop = $this->isOtherShopCheckout($this->store->checkout($request['agentCheckoutId']));
+            if (!$isOtherShop) {
+                $quote = $this->shop->priceQuote($request);
+            }
         });
         if (!$isLocked) {
             return self::answer(503, ['error' => 'unavailable']);
+        }
+        if ($isOtherShop) {
+            return self::answer(400, ['error' => 'request']);
         }
         if ($quote === null) {
             return self::answer(422, ['error' => 'amount']);
@@ -288,6 +295,10 @@ final class AgentOrder
     {
         $checkoutId = $request['agentCheckoutId'];
         $attempt = $request['attempt'];
+
+        if ($this->isOtherShopCheckout($this->store->checkout($checkoutId))) {
+            return self::answer(400, ['error' => 'request']);
+        }
 
         // A concurrent call may have reserved this attempt while this one waited.
         $replay = $this->replay($checkoutId, $attempt, $request['mode']);
@@ -568,6 +579,16 @@ final class AgentOrder
     }
 
     /**
+     * A checkout id and its lock are shared by every shop of an install: another
+     * shop's checkout is refused as a bad request, before any of its data is
+     * answered or changed.
+     */
+    private function isOtherShopCheckout(?array $checkout): bool
+    {
+        return $checkout !== null && $checkout['idShop'] !== $this->shop->shopId();
+    }
+
+    /**
      * The stored answer of an attempt, or null when it has none to replay.
      */
     private function replay(string $checkoutId, int $attempt, string $mode): ?array
@@ -578,6 +599,10 @@ final class AgentOrder
         }
 
         $checkout = $this->store->checkout($checkoutId);
+        // prepare() refuses it under the checkout lock.
+        if ($this->isOtherShopCheckout($checkout)) {
+            return null;
+        }
         if ($checkout === null || $checkout['mode'] !== $mode) {
             return ['error' => 'mode'];
         }

@@ -488,6 +488,32 @@ const assignTaxes = (group) => {
     );
 };
 
+/**
+ * The tax rules groups assignTaxes changes: product 6 and its shop rows, and the
+ * carrier's shop rows.
+ */
+const snapshotTaxes = () => ({
+    product: mysql('SELECT id_tax_rules_group FROM ps_product WHERE id_product = 6;'),
+    productShops: snapshotRows('product_shop', 'id_product = 6').map((row) => ({
+        idShop: row.id_shop,
+        group: row.id_tax_rules_group,
+    })),
+    carrierShops: snapshotRows('carrier_tax_rules_group_shop', `id_carrier = ${CARRIER}`),
+});
+
+const restoreTaxes = ({ product, productShops, carrierShops }) => {
+    mysql(
+        `UPDATE ps_product SET id_tax_rules_group = ${Number(product)} WHERE id_product = 6;` +
+            productShops
+                .map(
+                    ({ idShop, group }) =>
+                        ` UPDATE ps_product_shop SET id_tax_rules_group = ${Number(group)} WHERE id_product = 6 AND id_shop = ${Number(idShop)};`
+                )
+                .join('')
+    );
+    restoreRows('carrier_tax_rules_group_shop', `id_carrier = ${CARRIER}`, carrierShops);
+};
+
 const dropTaxes = (group) => {
     const taxes = mysql(
         `SELECT GROUP_CONCAT(id_tax) FROM ps_tax_rule WHERE id_tax_rules_group = ${group};`
@@ -717,6 +743,7 @@ test.describe('agent seller: quote and order routes', () => {
     let configRows;
     let stockRows;
     let taxGroup;
+    let taxRows;
     let dniRow;
 
     test.beforeAll(() => {
@@ -729,6 +756,7 @@ test.describe('agent seller: quote and order routes', () => {
         // for a DNI, and no agent sends one.
         dniRow = mysql(ES_DNI);
         setDni(1);
+        taxRows = snapshotTaxes();
         taxGroup = createTaxes();
         assignTaxes(taxGroup);
     });
@@ -737,7 +765,9 @@ test.describe('agent seller: quote and order routes', () => {
         restoreConfig(CONFIG, configRows);
         restoreRows('stock_available', 'id_product IN (6, 7)', stockRows);
         setDni(dniRow);
-        assignTaxes(1);
+        if (taxRows) {
+            restoreTaxes(taxRows);
+        }
         if (taxGroup) {
             dropTaxes(taxGroup);
         }
@@ -857,6 +887,50 @@ test.describe('agent seller: quote and order routes', () => {
             shopPath: '/shop2',
         });
         expect(own.status()).toBe(200);
+    });
+
+    test('shop 2 refuses a checkout id of shop 1 and leaves it as it was', async ({ request }) => {
+        // Bug caught: a request signed for shop 2 with a known checkout id of shop 1
+        // replays shop 1's payment, or rewrites or charges its carts.
+        const id = newCheckoutId();
+        const args = { id, address: MADRID, selected: CARRIER };
+        const { idCart, paymentId, total } = await createAttempt(request, args);
+        const { idQuoteCart } = checkoutRow(id);
+        const before = [
+            checkoutRow(id),
+            attemptRows(id),
+            cartLines(idCart),
+            cartLines(idQuoteCart),
+        ];
+
+        const atShop2 = (type, body) => post(request, type, body, { shopPath: '/shop2' });
+        const refused = { status: 400, body: { error: 'request' } };
+        for (const attempt of [1, 2]) {
+            expect(
+                await answer(
+                    await atShop2(
+                        'order',
+                        orderBody({ ...args, shop: 2, attempt, expectedTotal: total })
+                    )
+                )
+            ).toEqual(refused);
+        }
+        expect(
+            await answer(
+                await atShop2(
+                    'quote',
+                    quoteBody({ ...args, shop: 2, lines: [{ id: '7', quantity: 3 }] })
+                )
+            )
+        ).toEqual(refused);
+
+        expect([
+            checkoutRow(id),
+            attemptRows(id),
+            cartLines(idCart),
+            cartLines(idQuoteCart),
+        ]).toEqual(before);
+        expect((await orderCall(request, args, 1, total)).body.paymentId).toBe(paymentId);
     });
 
     test('maintenance answers JSON 503', async ({ request }) => {
