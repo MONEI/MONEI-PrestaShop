@@ -34,7 +34,7 @@ const SHOP_IDS = {
     2: '00000000-0000-4000-8000-0000000000a2',
 };
 const BIZUM_PHONE = '+34500000000';
-// Every checkout this spec makes starts with it, so afterAll can find them.
+// Every checkout this spec makes starts with it, so other agent checkouts can be told apart.
 const ID_PREFIX = 'ucs_e2e0';
 const CARRIER = '2';
 const ORDINARY_BUYER = `${ID_PREFIX}ordinary@agent.invalid`;
@@ -89,7 +89,17 @@ const route = (type, shopPath = '') =>
 
 const now = () => Math.floor(Date.now() / 1000);
 
-const newCheckoutId = () => ID_PREFIX + crypto.randomBytes(14).toString('hex');
+// The cleanup deletes only these: a prefix also matches other checkouts.
+const createdCheckouts = new Set();
+const createdCustomers = [];
+
+const trackCheckout = (id) => {
+    createdCheckouts.add(id);
+
+    return id;
+};
+
+const newCheckoutId = () => trackCheckout(ID_PREFIX + crypto.randomBytes(14).toString('hex'));
 
 const sign = (body, t = now()) =>
     `t=${t},v2=${crypto.createHmac('sha256', SECRET).update(`${t}.${body}`).digest('hex')}`;
@@ -226,8 +236,10 @@ let callbackSecret;
 /**
  * POST a payment to the callback route, signed v2 with the shop's test signing
  * secret, as MONEI signs it.
+ *
+ * @param {{timeout?: number}} [options] - The request timeout, for a callback that waits on a lock
  */
-const callback = (request, payment) => {
+const callback = (request, payment, { timeout } = {}) => {
     if (callbackSecret === undefined) {
         callbackSecret = mysql(
             "SELECT value FROM ps_configuration WHERE name = 'MONEI_TEST_SIGNING_SECRET' AND id_shop = 1;"
@@ -241,6 +253,7 @@ const callback = (request, payment) => {
         data: raw,
         headers: { 'Content-Type': 'application/json', 'MONEI-Signature': `t=${t},v2=${v2}` },
         maxRedirects: 0,
+        timeout,
     });
 };
 
@@ -544,8 +557,8 @@ const dropOrders = (ids) =>
  *
  * @return {number[]} [idCart, total in minor units]
  */
-const createOrdinaryCart = () =>
-    psEval(
+const createOrdinaryCart = () => {
+    const [idCart, total, idCustomer] = psEval(
         // Cart rules read core services from the Symfony container, which the CLI does not boot.
         `require_once _PS_ROOT_DIR_ . '/app/FrontKernel.php'; $kernel = new FrontKernel('prod', false); $kernel->boot();` +
             `Context::getContext()->container = $kernel->getContainer();` +
@@ -558,10 +571,14 @@ const createOrdinaryCart = () =>
             `$ctx = Context::getContext(); $ctx->cart = $cart; $ctx->customer = $c; $ctx->currency = Currency::getDefaultCurrency();` +
             `$cart->updateQty(1, 6); CartRule::autoAddToCart($ctx);` +
             `$cart->setDeliveryOption([(int) $a->id => '${CARRIER},']); $cart->update(); Cart::resetStaticCache();` +
-            `echo $cart->id, ',', (int) round($cart->getOrderTotal(true, Cart::BOTH) * 100);`
+            `echo $cart->id, ',', (int) round($cart->getOrderTotal(true, Cart::BOTH) * 100), ',', $c->id;`
     )
         .split(',')
         .map(Number);
+    createdCustomers.push(idCustomer);
+
+    return [idCart, total];
+};
 
 /**
  * Remove customers with their orders, carts, payment rows and addresses.
@@ -596,15 +613,18 @@ const dropCustomers = (customers) => {
 };
 
 /**
- * Remove every checkout this spec made, with its guest, carts and addresses.
+ * Remove every checkout this run made, with its guest, carts and addresses, and the
+ * ordinary buyers it made.
  */
 const dropCheckouts = () => {
-    const where = `checkout_id LIKE '${ID_PREFIX}%' OR checkout_id LIKE 'ucs_aaaa%' OR checkout_id LIKE 'ucs_AAAA%'`;
-    // The agent guests, and the ordinary buyer of the test 16 row.
+    if (createdCheckouts.size === 0 && createdCustomers.length === 0) {
+        return;
+    }
+    const where = `checkout_id IN (${[...createdCheckouts, ''].map((id) => `'${id}'`).join(', ')})`;
     dropCustomers(
         mysql(
             `SELECT GROUP_CONCAT(id_customer) FROM ps_customer WHERE id_customer IN (SELECT id_customer FROM ps_monei2_agent_checkout WHERE ${where})` +
-                ` OR email = '${ORDINARY_BUYER}';`
+                ` OR id_customer IN (${[...createdCustomers, 0].join(', ')});`
         )
     );
     mysql(
@@ -1453,8 +1473,8 @@ test.describe('agent seller: quote and order routes', () => {
                 )
             ).toBe(result);
 
-            const lower = `ucs_aaaa${'0'.repeat(28)}`;
-            const upper = `ucs_AAAA${'0'.repeat(28)}`;
+            const lower = trackCheckout(`ucs_aaaa${'0'.repeat(28)}`);
+            const upper = trackCheckout(`ucs_AAAA${'0'.repeat(28)}`);
             psEval(
                 `${store} $s->ensureCheckout('${lower}', 'test'); $s->ensureCheckout('${upper}', 'test');`
             );
@@ -1713,6 +1733,42 @@ test.describe('agent seller: quote and order routes', () => {
                 }
                 expect(orderOfCart(attempt.idCart)).toBeNull();
                 expect(attemptRows(args.id)).toBe(before);
+            });
+
+            test('the payment lock held elsewhere: the callback answers 503 and makes no order', async ({
+                request,
+            }) => {
+                // Bug caught: the buyer's return holds the payment lock while it refuses
+                // the agent payment, the callback answers 200 without an order, and MONEI
+                // never retries. The order is made by the later callbacks of this describe.
+                const logLevel = snapshotConfig(['MONEI_LOG_LEVEL']);
+                const lastLog = mysql('SELECT IFNULL(MAX(id_log), 0) FROM ps_log;');
+                const release = await holdLock(`monei_payment_${attempt.paymentId}_shop_1`);
+                try {
+                    setEverywhere('MONEI_LOG_LEVEL', '2');
+                    const response = await callback(request, succeeded(attempt.paymentId), {
+                        timeout: 60000,
+                    });
+                    // OrderService waits 30 s for the payment lock, as long as the dev
+                    // stack's nginx waits for PHP, so nginx may answer 504 first.
+                    expect([503, 504]).toContain(response.status());
+                    // PHP goes on after a 504: its answer is read from the log, before
+                    // the lock goes, so the callback cannot take it late.
+                    await expect
+                        .poll(
+                            () =>
+                                mysql(
+                                    `SELECT COUNT(*) FROM ps_log WHERE id_log > ${lastLog}` +
+                                        ` AND message = '[MONEI] Webhook not processed [reason=lock, payment_id=${attempt.paymentId}]';`
+                                ),
+                            { timeout: 20000 }
+                        )
+                        .toBe('1');
+                } finally {
+                    release();
+                    restoreConfig(['MONEI_LOG_LEVEL'], logLevel);
+                }
+                expect(orderOfCart(attempt.idCart)).toBeNull();
             });
 
             test('a SUCCEEDED that names no attempt of the checkout makes no order', async ({

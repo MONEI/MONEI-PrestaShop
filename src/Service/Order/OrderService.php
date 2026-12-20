@@ -50,8 +50,10 @@ class OrderService
      *                             or review (a success that must not pay: a new order is
      *                             made in the failed state, an existing one gets a note)
      *                             or cancelled (the cancelled order gets a note)
+     *
+     * @return bool false when another request holds the payment lock: nothing was done
      */
-    public function createOrUpdateOrder($moneiPaymentId, bool $redirectToConfirmationPage = false, ?Payment $verifiedPayment = null, string $agentVerdict = AgentOrder::VERDICT_APPLY)
+    public function createOrUpdateOrder($moneiPaymentId, bool $redirectToConfirmationPage = false, ?Payment $verifiedPayment = null, string $agentVerdict = AgentOrder::VERDICT_APPLY): bool
     {
         $connection = \Db::getInstance();
 
@@ -63,8 +65,7 @@ class OrderService
         $lockName = 'payment_' . $moneiPaymentId . '_shop_' . $shopId;
 
         if (!$this->lockService->acquireLock($lockName, 30)) {
-            // Another process is handling this payment, so we can safely return
-            return;
+            return false;
         }
 
         try {
@@ -85,14 +86,14 @@ class OrderService
                     }
                 }
 
-                return;
+                return true;
             }
 
             $moneiPayment = $verifiedPayment ?? $this->moneiService->getMoneiPayment($moneiPaymentId);
             if ($verifiedPayment === null && !empty(((array) $moneiPayment->getMetadata())['agentCheckoutId'])) {
                 $this->refuseAgentReturn((string) $moneiPaymentId, $lockName, $redirectToConfirmationPage);
 
-                return;
+                return true;
             }
 
             $cartId = $this->moneiService->getCartIdFromPayment($moneiPayment);
@@ -153,7 +154,7 @@ class OrderService
                     if ($isTerminalFailure) {
                         \Monei::logDebug('[MONEI] Terminal failure payment without existing order - skipping order creation [payment_id=' . $moneiPaymentId . ', status=' . $paymentStatus . ']');
 
-                        return;
+                        return true;
                     }
 
                     throw new OrderException('Order not found', OrderException::ORDER_NOT_FOUND);
@@ -215,6 +216,8 @@ class OrderService
                 $postProcessData['order']
             );
         }
+
+        return true;
     }
 
     private function determineOrderStateId($moneiPaymentStatus)

@@ -362,6 +362,13 @@ Known limits:
   agent orders, then the buyer's name and email) and a cart. They are never
   removed, also not on uninstall. Modules that act on new customers, such as CRM
   or newsletter modules, see these guests.
+- In a multistore install, a change of the default shop after agent sales are
+  on can stop agent sales of a shop. Turn **Sell through AI agents** of that
+  shop off and on again to repair it.
+- If you save manual keys and reconnect at the same time, for example in two
+  browser tabs, agents can stop seeing your shop while the
+  settings show it as registered. Turn **Sell through AI agents** off and on
+  again to repair it.
 
 ## Developer Hooks
 

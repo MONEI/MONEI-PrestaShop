@@ -108,15 +108,17 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
      * also takes: a late failure of one attempt cannot read the order as unpaid
      * while another attempt's success is paying it.
      *
-     * @return bool false when the lock was not taken; nothing changed
+     * @return bool false when the checkout lock or the payment lock was not taken:
+     *              the order is not settled, and MONEI retries the 503
      */
     private function settleAgentPayment(Payment $payment, string $checkoutId): bool
     {
         $shop = $this->module->agentShop();
         $store = $shop->store();
         $orders = new AgentOrder($shop, $store, 'time');
+        $isSettled = true;
 
-        return $shop->withLock(AgentOrder::callbackLockName($checkoutId), AgentOrder::CALLBACK_LOCK_WAIT, function () use ($payment, $checkoutId, $store, $shop, $orders) {
+        $isLocked = $shop->withLock(AgentOrder::callbackLockName($checkoutId), AgentOrder::CALLBACK_LOCK_WAIT, function () use ($payment, $checkoutId, $store, $shop, $orders, &$isSettled) {
             $fields = [
                 'id' => $payment->getId(),
                 'amount' => $payment->getAmount(),
@@ -147,11 +149,18 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
 
             $hadOrder = $shop->findOrder($idCart) !== null;
             $shop->useOrderCart($idCart);
-            Monei::getService('service.order')->createOrUpdateOrder($payment->getId(), false, $payment, $verdict);
+            // The buyer's return holds the payment lock while it refuses an agent payment.
+            if (!Monei::getService('service.order')->createOrUpdateOrder($payment->getId(), false, $payment, $verdict)) {
+                $isSettled = false;
+
+                return;
+            }
             if (!$hadOrder) {
                 $this->noteMissingIdNumber($idCart);
             }
         });
+
+        return $isLocked && $isSettled;
     }
 
     /**
