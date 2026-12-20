@@ -338,8 +338,9 @@ Agent payments are always charged at once, also when you use pre-authorization.
 1. **Reconnect**: agent sales need the key that **Connect with MONEI** gives. A
    shop with manual keys sees a prompt to reconnect.
 2. **Turn it on**: on the **Settings** tab, set **Sell through AI agents** to
-   Enabled and save. The switch shows only when MONEI offers agent sales. It is
-   set per shop: in a multistore back office, select one shop first.
+   Enabled and save. The switch shows only when MONEI offers agent sales, or
+   when they are already on. It is set per shop: in a multistore back office,
+   select one shop first.
 3. **Feed URL**: after the save, the settings page shows the **Agent shop
    profile** link and the **OpenAI product feed** URL. With friendly URLs off,
    the feed URL contains `index.php/`.

@@ -646,11 +646,12 @@ class PrestaShopAgentShop implements AgentShopInterface
 
     /**
      * The UCP address with the buyer's phone where it has none: the order's contact
-     * number and the payment's customer phone are read from the addresses.
+     * number and the payment's customer phone are read from the addresses. An
+     * invalid phone is left out, as the billing address would then not save.
      */
     private static function withPhone(array $ucp, string $phone): array
     {
-        if ($phone !== '' && (string) ($ucp['phone_number'] ?? '') === '') {
+        if ($phone !== '' && (string) ($ucp['phone_number'] ?? '') === '' && \Validate::isPhoneNumber($phone)) {
             $ucp['phone_number'] = $phone;
         }
 

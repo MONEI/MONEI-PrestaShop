@@ -1035,26 +1035,31 @@ test.describe('agent seller: quote and order routes', () => {
             const [quantity, outOfStock] = mysql(
                 'SELECT quantity, out_of_stock FROM ps_stock_available WHERE id_product = 7 AND id_product_attribute = 0 AND id_shop = 1;'
             ).split('\t');
+            const args = {
+                id: newCheckoutId(),
+                lines: [
+                    { id: '7', quantity: 2 },
+                    { id: '7-0', quantity: 1 },
+                ],
+                address: MADRID,
+                selected: CARRIER,
+            };
             try {
                 setStock(7, 0, 2, 0);
-                const { body } = await answer(
-                    await post(
-                        request,
-                        'quote',
-                        quoteBody({
-                            id: newCheckoutId(),
-                            lines: [
-                                { id: '7', quantity: 2 },
-                                { id: '7-0', quantity: 1 },
-                            ],
-                            address: MADRID,
-                        })
-                    )
-                );
+                const { body } = await answer(await post(request, 'quote', quoteBody(args)));
+                expectQuoteShape(body);
                 expect(body.messages).toEqual([
                     { code: 'out_of_stock', lineId: '7' },
                     { code: 'out_of_stock', lineId: '7-0' },
                 ]);
+                // The order is refused before any create, so no unit goes unpaid.
+                const order = await post(
+                    request,
+                    'order',
+                    orderBody({ ...args, expectedTotal: body.totals.total })
+                );
+                expect(await order.text()).toBe('{"error":"out_of_stock"}');
+                expect(attemptRows(args.id)).toBe('');
             } finally {
                 setStock(7, 0, quantity, outOfStock);
             }
@@ -1847,6 +1852,21 @@ test.describe('agent seller: quote and order routes', () => {
                     `SELECT CONCAT(d.phone, '|', i.phone) FROM ps_cart c JOIN ps_address d ON d.id_address = c.id_address_delivery JOIN ps_address i ON i.id_address = c.id_address_invoice WHERE c.id_cart = ${checkoutRow(args.id).idCart};`
                 )
             ).toBe('+34600000000|+34600000000');
+
+            // Bug caught: an invalid buyer phone makes the billing address fail to save,
+            // so the invoice silently takes the delivery address.
+            const invalid = { id: newCheckoutId(), address: paris, selected: CARRIER };
+            const second = await answer(await post(request, 'quote', quoteBody(invalid)));
+            await post(request, 'order', {
+                ...orderBody({ ...invalid, expectedTotal: second.body.totals.total }),
+                buyer: { email: 'agent.buyer@example.com', name: 'Ana García', phone: 'call me' },
+                billingAddress: madrid,
+            });
+            expect(
+                mysql(
+                    `SELECT CONCAT(d.postcode, '|', i.postcode, '|', i.phone) FROM ps_cart c JOIN ps_address d ON d.id_address = c.id_address_delivery JOIN ps_address i ON i.id_address = c.id_address_invoice WHERE c.id_cart = ${checkoutRow(invalid.id).idCart};`
+                )
+            ).toBe('75001|28013|');
         });
 
         test('a test payment still pays its order after the shop switches to live', async ({
