@@ -1,7 +1,8 @@
-const { test, expect } = require('../utils/test');
+const { test, expect, isDevApi } = require('../utils/test');
 const { fixture } = require('../utils/fixtures');
 const { goToPaymentStep, selectPaymentOption } = require('../utils/checkout');
 const { setConfig, storeTheme } = require('../utils/ps-cli');
+const { PAYPAL_SKIP_REASON, isMethodOffered } = require('../utils/customers');
 
 const PRODUCT = fixture(
     'simpleProductPath',
@@ -50,12 +51,14 @@ const MIN_WIDTH = 200;
 const expectRealSize = async (frame, what, { minWidth = MIN_WIDTH, srcFrame = frame } = {}) => {
     await expect(frame, `${what} iframe should mount`).toBeAttached({ timeout: 60000 });
     // PayPal nests its own button frame inside MONEI's wrapper; the wrapper is
-    // what loads from js.monei.com, so a caller can name it separately.
-    await expect(srcFrame, `${what} should load from js.monei.com`).toHaveAttribute(
-        'src',
-        /js\.monei\.com/,
-        { timeout: 60000 }
-    );
+    // what loads from js.monei.com, so a caller can name it separately. A dev-API
+    // store gets the dev build (useDevMoneiJs), whose frames load from its own host.
+    const [host, src] = isDevApi()
+        ? ['js.monei-dev.com', /js\.monei-dev\.com/]
+        : ['js.monei.com', /js\.monei\.com/];
+    await expect(srcFrame, `${what} should load from ${host}`).toHaveAttribute('src', src, {
+        timeout: 60000,
+    });
     // ⚠️ Poll directly on the real threshold, not on "> 0" then a separate
     // read. The SDK iframe passes through 0 height while mounting, so a
     // poll-then-measure races: it can see a transient 0 and fail a field that
@@ -188,6 +191,7 @@ test.describe('payment methods: rendering', () => {
     });
 
     test('paypal', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         await goToPaymentStep(page);
         await selectPaymentOption(page, /paypal/i);
 
@@ -210,13 +214,18 @@ test.describe('payment methods: rendering', () => {
             block.locator('iframe[title="monei_payment_request"]'),
             'wallet button'
         );
-        await expectRealSize(
-            block.locator('iframe[title="PayPal"]').first(),
-            'PayPal express button',
-            {
-                srcFrame: block.locator('iframe[title="monei_paypal"]'),
-            }
-        );
+        // The block offers PayPal only when the MONEI account does.
+        if (isMethodOffered('paypal')) {
+            await expectRealSize(
+                block.locator('iframe[title="PayPal"]').first(),
+                'PayPal express button',
+                {
+                    srcFrame: block.locator('iframe[title="monei_paypal"]'),
+                }
+            );
+        } else {
+            await expect(block.locator('[data-monei-express-method="paypal"]')).toHaveCount(0);
+        }
         // No screenshot: this block holds the non-deterministic PayPal express
         // button (see the paypal test). Both wallet buttons still assert size.
     });
@@ -243,6 +252,8 @@ test.describe('payment methods: rendering', () => {
             expect(h, `a payment option logo is ${h}px tall`).toBeLessThanOrEqual(28)
         );
 
+        // The baseline lists PayPal.
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         await expect(list).toHaveScreenshot(shot('options'));
     });
 });

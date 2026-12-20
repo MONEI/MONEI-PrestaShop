@@ -23,9 +23,38 @@ class ConfigurationStore implements ConfigurationStoreInterface
         return (string) \Configuration::get($key, null, $idShopGroup, $idShop);
     }
 
+    public function getOwn(string $key, int $idShopGroup, int $idShop): string
+    {
+        $value = $this->get($key, $idShopGroup, $idShop);
+        if (!\Shop::isFeatureActive()) {
+            // Configuration reads and writes one scope then, whatever the ids say.
+            return $value;
+        }
+        if ($idShop) {
+            if (\Configuration::hasKey($key, null, null, $idShop)) {
+                return $value;
+            }
+
+            return $idShop === (int) \Configuration::get('PS_SHOP_DEFAULT', null, 0, 0) ? (string) \Configuration::getGlobalValue($key) : '';
+        }
+        if ($idShopGroup) {
+            return \Configuration::hasKey($key, null, $idShopGroup) ? $value : '';
+        }
+
+        return $value;
+    }
+
     public function set(string $key, string $value, int $idShopGroup, int $idShop): void
     {
         \Configuration::updateValue($key, $value, false, $idShopGroup, $idShop);
+    }
+
+    public function refresh(): void
+    {
+        // loadConfiguration() only adds rows to the cache, and updateValue() skips
+        // a write equal to the cached value, so the cache is cleared first.
+        \Configuration::resetStaticCache();
+        \Configuration::loadConfiguration();
     }
 
     public function getGlobal(string $key): ?string

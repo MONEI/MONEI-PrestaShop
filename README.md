@@ -24,6 +24,7 @@ Accept payments through [MONEI](https://monei.com) in your PrestaShop store with
 - [Module Structure](#module-structure)
 - [Configuration](#configuration)
   - [Connect with MONEI](#connect-with-monei)
+  - [Sell through AI agents](#sell-through-ai-agents)
 - [Troubleshooting](#troubleshooting)
 - [Documentation](#documentation)
 
@@ -50,6 +51,8 @@ Experience the module in action: [PrestaShop Demo Store](https://prestashop-demo
   default; enable it under **Express Checkout** and choose where it appears
 - Split card fields — optional separate inputs for card number, expiry and CVC;
   the single line field stays the default
+- Sell through AI agents — AI agents quote and order your products through MONEI,
+  and an OpenAI product feed lists them. Off by default; set per shop
 - Automatic capture of pre-authorized payments when an order reaches a status you
   choose, from any source: the back office, a shipping module, a scheduled task or
   the API
@@ -70,6 +73,19 @@ Experience the module in action: [PrestaShop Demo Store](https://prestashop-demo
 - Detailed transaction reporting in your MONEI Dashboard
 - Payment status history tracking
 - Admin order messages for payment events
+
+## Upgrading to 2.4.0
+
+AI agent sales are **off** after upgrading. Nothing changes for agents until you
+turn them on (see [Sell through AI agents](#sell-through-ai-agents)).
+
+Two changes reach ordinary checkout:
+
+- A second successful payment for an order that another payment already paid
+  does not change the order. The order gets a note that asks you to refund the
+  duplicate charge.
+- A payout callback (`PAID_OUT`) counts as a paid payment. The upgrade lets the
+  MONEI payment tables store `PAID_OUT` and `PENDING_PROCESSING`.
 
 ## Upgrading to 2.1.0
 
@@ -96,6 +112,7 @@ refused, and this instruction, to the shop log each time it happens.
 ## Requirements
 
 - **PHP**: ≥7.4
+- **MySQL**: ≥5.7.5 or **MariaDB** ≥10.0.2 for AI agent sales
 - **PrestaShop**: ≥8.0 (v2.x releases)
   - For PrestaShop 1.7, please use the [prestashop-1.7 branch](https://github.com/MONEI/MONEI-PrestaShop/tree/prestashop-1.7) (v1.x releases)
 - **MONEI Account**: [Sign up here](https://dashboard.monei.com/signup)
@@ -265,6 +282,7 @@ monei/
 │   ├── admin/         # Admin panel controllers
 │   └── front/         # Frontend controllers
 ├── src/               # Business logic (PSR-4)
+│   ├── Controller/    # Shared base front controllers (agent routes)
 │   ├── Entity/        # Database models
 │   ├── Repository/    # Data access layer
 │   ├── Service/       # Core services
@@ -311,11 +329,69 @@ or set it in the PHP environment:
 define('MONEI_CONNECT_BASE_URL', 'https://oauth.example.dev');
 ```
 
+### Sell through AI agents
+
+From 2.4.0, AI agents can quote and order the products of your shop through
+MONEI. Your shop stays the source of products, prices, tax, shipping and stock.
+Agent payments are always charged at once, also when you use pre-authorization.
+
+1. **Reconnect**: agent sales need the key that **Connect with MONEI** gives. A
+   shop with manual keys sees a prompt to reconnect.
+2. **Turn it on**: on the **Settings** tab, set **Sell through AI agents** to
+   Enabled and save. The switch shows only when MONEI offers agent sales, or
+   when they are already on. It is set per shop: in a multistore back office,
+   select one shop first.
+3. **Feed URL**: after the save, the settings page shows the **Agent shop
+   profile** link and the **OpenAI product feed** URL. With friendly URLs off,
+   the feed URL contains `index.php/`.
+
+- Agents can pay in EUR, USD, GBP, CHF, SEK, DKK and PLN. A shop in another
+  currency gets no agent orders, and its feed is empty.
+- Your web server must send the feed URL, which ends in `.gz`, to PrestaShop.
+  A rule that serves every `.gz` file as a static file answers 404.
+- Agents send no identification number. In a country that needs one (Spain, in
+  stock PrestaShop data), the agent order is still placed, with an order note
+  that asks you to get the number from the buyer if you need it.
+- A failed registration is retried when you open the back office.
+
+Known limits:
+
+- The feed is rebuilt inside the request that finds it older than 60 seconds.
+  On a very large catalog the rebuild can pass PHP's `max_execution_time`; the
+  feed then answers 503 until a rebuild completes.
+- Each agent checkout adds a guest customer (`ucs_…@agent.invalid` until the
+  agent orders, then the buyer's name and email) and a cart. They are never
+  removed, also not on uninstall. Modules that act on new customers, such as CRM
+  or newsletter modules, see these guests.
+- In a multistore install, a change of the default shop after agent sales are
+  on can stop agent sales of a shop. Turn **Sell through AI agents** of that
+  shop off and on again to repair it.
+- If you save manual keys and reconnect at the same time, for example in two
+  browser tabs, agents can stop seeing your shop while the
+  settings show it as registered. Turn **Sell through AI agents** off and on
+  again to repair it.
+- In a multistore install, a change of the MONEI keys (connect, manual keys or
+  Disconnect) in the context of a shop group or of all shops does not update the
+  agent registrations of the shops. Change the keys in the context of each shop.
+  If you changed them at group or all-shops level, connect again in the context
+  of each shop that sells through AI agents, and turn **Sell through AI agents**
+  on again where it is off.
+- With taxes based on the invoice address (**International > Taxes**, *Based
+  on*), an agent order whose billing address is taxed differently from its
+  shipping address is refused: the quote prices the tax of the shipping address.
+
 ## Developer Hooks
 
 The MONEI module provides hooks that allow you to customize the payment flow and preserve custom data through payment redirects.
 
 ### Available Hooks
+
+Both hooks also run for AI agent payments. MONEI calls the shop for those, so no
+shopper cookie or session exists: `$_COOKIE` is empty and `payment_method` is
+`card` or `bizum`. `actionMoneiBeforePaymentCreate` runs before the module adds
+`agentCheckoutId` and `attempt` to the metadata, so the hook cannot read or set
+them. In `actionMoneiAfterOrderCreate`, `$params['payment']->getMetadata()`
+holds both for an agent payment.
 
 #### actionMoneiBeforePaymentCreate
 
@@ -323,7 +399,7 @@ Executed before creating a payment in MONEI API. This hook allows you to add cus
 
 **Parameters:**
 - `cart` (Cart) - The shopping cart object
-- `metadata` (stdClass) - Payment metadata object (passed by reference)
+- `metadata` (stdClass) - Payment metadata object (passed by reference). It holds `cart_id`, `shop_id` and `shop_name`
 - `payment_method` (string) - Selected payment method (e.g., 'card', 'bizum', 'paypal')
 
 **Example usage:**
@@ -356,7 +432,7 @@ Executed after successfully creating or updating an order. This hook allows you 
 
 **Parameters:**
 - `order` (Order) - The PrestaShop order object
-- `payment` (stdClass) - The MONEI payment object containing metadata
+- `payment` (Monei\Model\Payment) - The MONEI payment; `getMetadata()` returns its metadata, or null
 - `cart` (Cart) - The shopping cart object
 - `customer` (Customer) - The customer object
 
@@ -369,10 +445,11 @@ public function hookActionMoneiAfterOrderCreate($params)
     $payment = $params['payment'];
     $cart = $params['cart'];
     $customer = $params['customer'];
+    $metadata = (array) $payment->getMetadata();
 
     // Retrieve preserved data from metadata
-    if (isset($payment->metadata->tutor_id)) {
-        $tutorId = $payment->metadata->tutor_id;
+    if (isset($metadata['tutor_id'])) {
+        $tutorId = $metadata['tutor_id'];
 
         // Restore cookie
         setcookie('tutor_id', $tutorId, time() + 3600 * 24 * 30, '/');
@@ -385,12 +462,12 @@ public function hookActionMoneiAfterOrderCreate($params)
     }
 
     // Retrieve tracking information
-    if (isset($payment->metadata->utm_source)) {
+    if (isset($metadata['utm_source'])) {
         // Save marketing attribution
         Db::getInstance()->insert('order_attribution', [
             'id_order' => (int)$order->id,
-            'utm_source' => pSQL($payment->metadata->utm_source),
-            'utm_campaign' => pSQL($payment->metadata->utm_campaign),
+            'utm_source' => pSQL($metadata['utm_source']),
+            'utm_campaign' => pSQL($metadata['utm_campaign']),
         ]);
     }
 }

@@ -113,14 +113,100 @@ const moneiPaymentMethods = (moneiCustomerId) => {
 const paymentCustomerId = (paymentId) =>
     psEval(`${CLIENT}echo (string) $c->payments->get('${paymentId}')->getCustomerId();`);
 
+/**
+ * @return {Object} The payment as MONEI returns it
+ */
+const moneiPayment = (paymentId) =>
+    JSON.parse(psEval(`${CLIENT}echo json_encode($c->payments->get('${paymentId}'));`));
+
+/**
+ * @return {{idPayment: string, idCart: string, idShop: string}} The newest MONEI
+ *         payment row of the buyer's carts, and its cart
+ */
+const latestPaymentOf = (email) => {
+    const [idPayment = '', idCart = '', idShop = ''] = mysql(
+        `SELECT p.id_payment, c.id_cart, c.id_shop FROM ps_monei2_payment p ` +
+            `JOIN ps_cart c ON c.id_cart = p.id_cart JOIN ps_customer cu ON cu.id_customer = c.id_customer ` +
+            `WHERE cu.email = '${email}' ORDER BY p.date_add DESC LIMIT 1;`
+    ).split('\t');
+
+    return { idCart, idPayment, idShop };
+};
+
+let offeredMethods;
+
+/**
+ * Does the MONEI test account offer this payment method? The module shows only
+ * the methods the account offers, so a PayPal row has nothing to drive without it.
+ *
+ * @param {string} method - e.g. paypal
+ * @return {boolean} Whether the account offers it
+ */
+const isMethodOffered = (method) => {
+    if (offeredMethods === undefined) {
+        offeredMethods = JSON.parse(
+            psEval(
+                `${CLIENT}echo json_encode($c->paymentMethods->get((string) Configuration::get('MONEI_TEST_ACCOUNT_ID'))->getPaymentMethods());`
+            )
+                .split('\n')
+                .pop()
+        );
+    }
+
+    return offeredMethods.includes(method);
+};
+
+const PAYPAL_SKIP_REASON =
+    'environmental: the MONEI test account offers no PayPal, so the module shows no PayPal option.';
+
+let customersReadable;
+
+/**
+ * Can the stored test key read MONEI customers? A Connect key (mk_) of the dev
+ * account is denied GET /customers with a 403, while a made-up id answers 404
+ * to a key that may read them.
+ *
+ * @return {boolean} Whether GET /customers/:id is allowed
+ */
+const isCustomersApiReadable = () => {
+    if (customersReadable === undefined) {
+        customersReadable = moneiCustomerStatus('00000000-0000-4000-8000-000000000000') !== 403;
+    }
+
+    return customersReadable;
+};
+
+const CUSTOMERS_SKIP_REASON =
+    'environmental: the stored test key is denied GET /customers (403), so the MONEI side cannot be read.';
+
+/**
+ * The MONEI orderId of a cart, spelled out from createMoneiOrderId (cart id, shop id
+ * and cookie key), so a change to what the create sends fails here.
+ *
+ * @param {number|string} idCart - the cart id
+ * @param {number|string} idShop - the shop id
+ * @return {string} The orderId
+ */
+const moneiOrderIdFor = (idCart, idShop) =>
+    psEval(
+        `echo strtoupper(substr(base_convert(sha1('${Number(idCart)}-${Number(idShop)}-' . _COOKIE_KEY_), 16, 36), 0, 9));`
+    );
+
 module.exports = {
+    CUSTOMERS_SKIP_REASON,
+    PAYPAL_SKIP_REASON,
     SHOP_CONTEXT,
+    isCustomersApiReadable,
+    isMethodOffered,
     cardsOf,
     createMoneiCustomer,
     createPsCustomer,
     deleteMoneiCustomer,
     isUuid,
+    latestPaymentOf,
     mappingsFor,
+    moneiOrderIdFor,
+    moneiPayment,
     moneiCustomerStatus,
     moneiPaymentMethods,
     paymentCustomerId,

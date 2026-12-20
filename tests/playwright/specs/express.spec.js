@@ -1,6 +1,7 @@
 const { test, expect } = require('../utils/test');
 const { fixture } = require('../utils/fixtures');
 const { goToPaymentStep } = require('../utils/checkout');
+const { PAYPAL_SKIP_REASON, isMethodOffered } = require('../utils/customers');
 const { getConfig, mysql, psEval, setConfig, setStock } = require('../utils/ps-cli');
 
 /**
@@ -47,6 +48,7 @@ test.describe('express checkout', () => {
     });
 
     test('renders on the product page and mounts a button', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.goto(PRODUCT, { waitUntil: 'domcontentloaded' });
@@ -66,6 +68,7 @@ test.describe('express checkout', () => {
     // `attribute` instead of `attributes` and so lost `defer`. It bailed out and no
     // button ever mounted, with no error shown.
     test('mounts with the theme JS cache on', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
         const jsCache = getConfig('PS_JS_THEME_CACHE');
         setConfig('PS_JS_THEME_CACHE', '1');
@@ -92,6 +95,7 @@ test.describe('express checkout', () => {
     // priced and the cart filled from the same posted fields and the same server
     // resolution, so the priced combination is the one that goes in the cart.
     test('prices the combination the buyer picked', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.goto(VARIABLE_PRODUCT, { waitUntil: 'domcontentloaded' });
@@ -126,6 +130,7 @@ test.describe('express checkout', () => {
     // Regression: a theme without the details block (or with it renamed) sent
     // combination 0 and the line went into the express cart with no combination.
     test('keeps the combination on a theme without the details block', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.goto(VARIABLE_PRODUCT, { waitUntil: 'domcontentloaded' });
@@ -164,6 +169,7 @@ test.describe('express checkout', () => {
     test('a quickview block reads the quickview’s form, not the page behind it', async ({
         page,
     }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.goto(VARIABLE_PRODUCT, { waitUntil: 'domcontentloaded' });
@@ -262,6 +268,7 @@ test.describe('express checkout', () => {
     test('appears when the shopper picks a combination in stock after one that is not', async ({
         page,
     }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
         const id = Number(fixture('variableProductId', 'MONEI_E2E_VARIABLE_ID', '1'));
         const combination = Number(
@@ -316,6 +323,7 @@ test.describe('express checkout', () => {
     test('the wallet reprices shipping, and its carrier and total reach createOrder', async ({
         page,
     }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.route('https://js.monei.com/v3/monei.js', (route) =>
@@ -434,6 +442,7 @@ test.describe('express checkout', () => {
     // container held for the same product, and paying from the page then failed
     // with "The express cart is not available".
     test('two containers for one product keep their own express carts', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.route('https://js.monei.com/v3/monei.js', (route) =>
@@ -563,6 +572,7 @@ test.describe('express checkout', () => {
     });
 
     test('does not offer a method that is disabled as a payment method', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         // Express settings widen nothing: turning PayPal off under Payment methods
         // must remove the express PayPal button too.
         enableExpress();
@@ -574,6 +584,7 @@ test.describe('express checkout', () => {
     });
 
     test('reports a failure on the container the payment started from', async ({ page }) => {
+        test.skip(!isMethodOffered('paypal'), PAYPAL_SKIP_REASON);
         enableExpress();
 
         await page.goto(PRODUCT, { waitUntil: 'domcontentloaded' });

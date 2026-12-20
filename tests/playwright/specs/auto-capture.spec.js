@@ -3,6 +3,7 @@ const {
     CARDS,
     completeThreeDs,
     expectCardFieldsReady,
+    expectCreatePayload,
     expectOrderConfirmation,
     fillCard,
     goToPaymentStep,
@@ -46,7 +47,7 @@ test.describe('automatic capture', () => {
         setConfig('MONEI_PAYMENT_ACTION', 'auth');
         setConfig('MONEI_CAPTURE_STATUS', shipped);
 
-        await goToPaymentStep(page);
+        const email = await goToPaymentStep(page);
         await selectPaymentOption(page, /credit card/i);
         await expectCardFieldsReady(page);
         await fillCard(page, CARDS.direct);
@@ -61,6 +62,8 @@ test.describe('automatic capture', () => {
             'AUTHORIZED'
         );
         expect(authorized.captured).toBe(false);
+        // The mug, 11.90 with tax, with free shipping to Spain.
+        expectCreatePayload(email, 1190);
 
         await setOrderStateViaBackOffice(page, orderId, 'Shipped');
 

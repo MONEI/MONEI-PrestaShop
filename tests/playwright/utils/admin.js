@@ -56,14 +56,22 @@ const moduleConfigureUrl = () =>
 /**
  * Open the MONEI module configuration screen.
  *
- * @param {import('@playwright/test').Page} page - Page
+ * ⚠️ On a multistore install a fresh login edits "all shops", while setConfig()
+ * writes the default shop's rows. So the screen opens in one shop's context, shop
+ * 1 unless told otherwise; '' selects "all shops". A single-store install ignores it.
+ *
+ * @param {import('@playwright/test').Page} page          - Page
+ * @param {{shop?: number|string}}          [options]     - Shop id to edit, '' for all shops
  */
-const openModuleConfiguration = async (page) => {
+const openModuleConfiguration = async (page, { shop = 1 } = {}) => {
     await login(page);
     // ⚠️ Not networkidle. The PrestaShop 9 back office keeps connections open, so
     // it never goes idle and the navigation times out on a page that loaded fine.
     // Wait for the module's own form instead, which is the thing being used.
-    await page.goto(`${ADMIN_PATH}/${moduleConfigureUrl()}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(
+        `${ADMIN_PATH}/${moduleConfigureUrl()}&setShopContext=${shop === '' ? '' : `s-${shop}`}`,
+        { waitUntil: 'domcontentloaded' }
+    );
     await expect(page.locator('#module_form, form[name="module_form"]').first()).toBeAttached({
         timeout: 60000,
     });

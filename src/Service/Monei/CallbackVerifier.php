@@ -6,6 +6,7 @@ use Monei\ApiException;
 use Monei\Model\Payment;
 use Monei\ObjectSerializer;
 use PsMonei\Repository\ConfigurationStoreInterface;
+use PsMonei\Service\Agent\AgentOrder;
 
 /**
  * Decides which payment a MONEI callback may process.
@@ -15,12 +16,18 @@ use PsMonei\Repository\ConfigurationStoreInterface;
  *   The payment is fetched with the shop's key and checked against its
  *   monei2_payment row. So callbacks of orders made before the connect, after a
  *   rotation, or without v2 still settle, and a forged body changes nothing.
+ *   An agent payment whose row a crash lost is fetched only when the body names
+ *   its agent checkout, the checkout's orderRef and an attempt that may own it;
+ *   the fetched payment must then belong to that checkout's cart.
  * - Else (a manual pk_ key): v1 with that key, then the payment is fetched with
  *   it, under the same quota. v1 does not check the timestamp, so a resent body
  *   would settle as it was.
  *
- * Pure: the store, the clock, the row lookup and the fetch are injected, so the
- * unit suite can load it.
+ * An agent payment is checked in the shop and the mode of its checkout, so a
+ * payment in flight across a mode switch still settles.
+ *
+ * Pure: the store, the clock, the row and checkout lookups and the fetch are
+ * injected, so the unit suite can load it.
  */
 final class CallbackVerifier
 {
@@ -34,18 +41,23 @@ final class CallbackVerifier
      * for it. Only statuses MONEI sends callbacks for (payments-service
      * handleCallback.ts), and only forward: a replay of a status already processed
      * changes nothing, such as a SUCCEEDED for an order the merchant cancelled since.
+     * PAID_OUT counts as SUCCEEDED: its SUCCEEDED callback, or the payment row, can
+     * be lost.
      */
     private const FORWARD = [
-        '' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'PENDING' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'EXPIRED' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED', 'CANCELED'],
-        'FAILED' => ['AUTHORIZED', 'SUCCEEDED', 'CANCELED'],
-        'CANCELED' => ['AUTHORIZED', 'SUCCEEDED', 'FAILED'],
-        'AUTHORIZED' => ['SUCCEEDED', 'CANCELED'],
+        '' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'PENDING' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'PENDING_PROCESSING' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'EXPIRED' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED', 'CANCELED'],
+        'FAILED' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'CANCELED'],
+        'CANCELED' => ['AUTHORIZED', 'SUCCEEDED', 'PAID_OUT', 'FAILED'],
+        'AUTHORIZED' => ['SUCCEEDED', 'PAID_OUT', 'CANCELED'],
         'SUCCEEDED' => ['PAID_OUT'],
     ];
 
     private const ID_FORMAT = '/^[0-9a-f]{32,40}\z/i';
+    /** An agent payment with no row is fetched only while its attempt may still be creating it. */
+    private const AGENT_CLAIM_WINDOW = 7 * 86400;
 
     /** @var ConfigurationStoreInterface */
     private $store;
@@ -55,16 +67,23 @@ final class CallbackVerifier
     private $idShop;
     /** @var callable(): int */
     private $clock;
-    /** @var callable(string): (array{orderId: string, status: string, monei: bool, paid: bool, idShopGroup: int, idShop: int}|null) The monei2_payment row of a payment id, the order and the shop of its cart */
+    /** @var callable(string): (array{idCart: int, orderId: string, status: string, monei: bool, paid: bool, idShopGroup: int, idShop: int}|null) The monei2_payment row of a payment id, the order and the shop of its cart */
     private $findPayment;
     /** @var callable(string, string): Payment Fetch a payment with an API key */
     private $fetch;
+    /**
+     * The bound order cart of an agent checkout, its shop, and its attempts by number;
+     * paid and monei as findPayment.
+     *
+     * @var callable(string): (array{idCart: int, orderRef: string, mode: string, idShopGroup: int, idShop: int, paid: bool, monei: bool, attempts: array<int, array{state: string, startedAt: int, paymentId: string|null}>}|null)
+     */
+    private $findAgentCart;
 
     /**
      * @param int $idShopGroup The shop group the request came in on
      * @param int $idShop The shop the request came in on
      */
-    public function __construct(ConfigurationStoreInterface $store, int $idShopGroup, int $idShop, callable $clock, callable $findPayment, callable $fetch)
+    public function __construct(ConfigurationStoreInterface $store, int $idShopGroup, int $idShop, callable $clock, callable $findPayment, callable $fetch, callable $findAgentCart)
     {
         $this->store = $store;
         $this->idShopGroup = $idShopGroup;
@@ -72,6 +91,7 @@ final class CallbackVerifier
         $this->clock = $clock;
         $this->findPayment = $findPayment;
         $this->fetch = $fetch;
+        $this->findAgentCart = $findAgentCart;
     }
 
     public function anyModeConnected(): bool
@@ -100,24 +120,32 @@ final class CallbackVerifier
         }
         $id = $data->id ?? null;
         $row = is_string($id) && preg_match(self::ID_FORMAT, $id) ? ($this->findPayment)($id) : null;
+        $agent = $this->agentCart($data, $row);
         // The credentials of the shop that owns the payment: a payment of another shop
         // is never settled with the keys of the shop the request came in on.
-        $scope = $row === null ? [$this->idShopGroup, $this->idShop] : [$row['idShopGroup'], $row['idShop']];
-        $mode = $this->modeOf($data, $scope);
+        if ($row !== null) {
+            $scope = [$row['idShopGroup'], $row['idShop']];
+        } elseif ($agent !== null) {
+            $scope = [$agent['idShopGroup'], $agent['idShop']];
+        } else {
+            $scope = [$this->idShopGroup, $this->idShop];
+        }
+        $isLive = $agent !== null ? $agent['mode'] === 'live' : $this->isLive($scope);
+        $mode = self::modeOf($data, $isLive);
         $key = $this->value(ConnectService::KEYS[$mode]['apiKey'], $scope);
         $secret = $this->value(ConnectService::KEYS[$mode]['signingSecret'], $scope);
 
         if ($secret !== '' && $signature !== null && self::signatureValid($body, $signature, '', $secret)) {
-            return $this->otherMode($data, $scope) ?? self::fromBody($data);
+            return self::otherMode($data, $isLive) ?? self::fromBody($data);
         }
         if (self::isScopedKey($key)) {
-            return $this->fetched($signature, $id, $row, $key, $scope);
+            return $this->fetched($signature, $data, $row, $agent, $key, $scope, $isLive);
         }
         // An empty key gives an HMAC that anyone can make.
         if ($key === '' || $signature === null || !self::signatureValid($body, $signature, $key, null)) {
             return self::refused(401, 'signature');
         }
-        if (($refused = $this->otherMode($data, $scope)) !== null) {
+        if (($refused = self::otherMode($data, $isLive)) !== null) {
             return $refused;
         }
         if (!is_string($id) || !preg_match(self::ID_FORMAT, $id)) {
@@ -132,18 +160,39 @@ final class CallbackVerifier
             return self::refused(503, 'quota');
         }
 
-        return $this->checkedFetch($id, $row, $key, $scope);
+        return $this->checkedFetch($id, $row, $key, $isLive);
     }
 
     /**
-     * A signed body must still be a callback of the shop's mode: anyone with the test
-     * key can sign a test payment made for a live cart.
+     * The agent checkout the body names, when its cart is the payment row's cart or
+     * the payment has no row.
      *
-     * @param int[] $scope
+     * @param array{idCart: int}|null $row
+     *
+     * @return array|null the findAgentCart row plus its checkoutId
      */
-    private function otherMode(\stdClass $data, array $scope): ?array
+    private function agentCart(\stdClass $data, ?array $row): ?array
     {
-        if (isset($data->livemode) && is_bool($data->livemode) && $data->livemode !== $this->isLive($scope)) {
+        $checkoutId = isset($data->metadata) && $data->metadata instanceof \stdClass ? ($data->metadata->agentCheckoutId ?? null) : null;
+        if (!is_string($checkoutId) || $checkoutId === '') {
+            return null;
+        }
+        $cart = ($this->findAgentCart)($checkoutId);
+        if ($cart === null || ($row !== null && $row['idCart'] !== $cart['idCart'])) {
+            return null;
+        }
+
+        return $cart + ['checkoutId' => $checkoutId];
+    }
+
+    /**
+     * A signed body must still be a callback of the shop's mode, or of its agent
+     * checkout's mode: anyone with the test key can sign a test payment made for a
+     * live cart.
+     */
+    private static function otherMode(\stdClass $data, bool $isLive): ?array
+    {
+        if (isset($data->livemode) && is_bool($data->livemode) && $data->livemode !== $isLive) {
             return self::refused(200, 'livemode');
         }
 
@@ -151,19 +200,19 @@ final class CallbackVerifier
     }
 
     /**
-     * @param mixed $id The body's payment id
      * @param array{orderId: string, status: string, monei: bool, paid: bool, idShopGroup: int, idShop: int}|null $row
+     * @param array|null $agent the agent checkout the body names
      * @param int[] $scope
      */
-    private function fetched(?string $signature, $id, ?array $row, string $key, array $scope): array
+    private function fetched(?string $signature, \stdClass $data, ?array $row, ?array $agent, string $key, array $scope, bool $isLive): array
     {
+        $id = $data->id ?? null;
         if (($signature !== null && !self::headerParses($signature))
             || !is_string($id) || !preg_match(self::ID_FORMAT, $id)) {
             return self::refused(400, 'format');
         }
-        // Not a payment of this shop: nothing to retry.
         if ($row === null) {
-            return self::refused(200, 'payment');
+            return $this->fetchedAgentPayment($data, $id, $agent, $key, $scope, $isLive);
         }
         // The cart was paid with another payment module.
         if (!$row['monei']) {
@@ -174,17 +223,70 @@ final class CallbackVerifier
             return self::refused(503, 'quota');
         }
 
-        return $this->checkedFetch($id, $row, $key, $scope);
+        return $this->checkedFetch($id, $row, $key, $isLive);
+    }
+
+    /**
+     * An agent payment whose monei2_payment row a crash lost. The body's claim is
+     * checked before any quota is spent, so a known checkout id with made-up payment
+     * ids cannot spend the shop's quota; the fetched payment must then belong to the
+     * same cart and checkout.
+     *
+     * @param array|null $agent the agent checkout the body names
+     * @param int[] $scope
+     */
+    private function fetchedAgentPayment(\stdClass $data, string $id, ?array $agent, string $key, array $scope, bool $isLive): array
+    {
+        // Not a payment of this shop: nothing to retry.
+        if ($agent === null || ($data->orderId ?? null) !== $agent['orderRef'] || !$this->mayOwn($agent, $data->metadata->attempt ?? null, $id)) {
+            return self::refused(200, 'payment');
+        }
+        if (!$agent['monei']) {
+            return self::refused(200, 'module');
+        }
+        if (!$this->takeQuota($id, $scope)) {
+            return self::refused(503, 'quota');
+        }
+
+        $decision = $this->checkedFetch($id, ['orderId' => $agent['orderRef'], 'status' => '', 'paid' => $agent['paid']], $key, $isLive);
+        if ($decision['payment'] === null) {
+            return $decision;
+        }
+        $metadata = json_decode((string) json_encode($decision['payment']->getMetadata()), true);
+        if (!is_array($metadata)
+            || (string) ($metadata['cart_id'] ?? '') !== (string) $agent['idCart']
+            || ($metadata['agentCheckoutId'] ?? null) !== $agent['checkoutId']) {
+            return self::refused(200, 'agentCart');
+        }
+
+        return $decision;
+    }
+
+    /**
+     * Whether the named attempt may have made this payment: it stored this payment
+     * id, or its create may still be running or its outcome was lost.
+     *
+     * @param mixed $attempt the body's metadata attempt: an int, or a numeric string
+     */
+    private function mayOwn(array $agent, $attempt, string $paymentId): bool
+    {
+        $attempt = AgentOrder::attemptNumber($attempt);
+        $row = $attempt === null ? null : ($agent['attempts'][$attempt] ?? null);
+        if ($row === null) {
+            return false;
+        }
+
+        return $row['paymentId'] === $paymentId
+            || (in_array($row['state'], AgentOrder::OPEN_STATES, true) && $row['startedAt'] >= ($this->clock)() - self::AGENT_CLAIM_WINDOW);
     }
 
     /**
      * Fetch the payment and check it against its row. A v1 callback can come without
      * a row; it then has no order and no stored status yet.
      *
-     * @param array{orderId: string, status: string, monei: bool, paid: bool, idShopGroup: int, idShop: int}|null $row
-     * @param int[] $scope
+     * @param array{orderId: string, status: string, paid: bool}|null $row
      */
-    private function checkedFetch(string $id, ?array $row, string $key, array $scope): array
+    private function checkedFetch(string $id, ?array $row, string $key, bool $isLive): array
     {
         $row = $row ?? ['orderId' => '', 'status' => '', 'paid' => false];
 
@@ -203,7 +305,7 @@ final class CallbackVerifier
         if ($row['orderId'] !== '' && (string) $payment->getOrderId() !== $row['orderId']) {
             return self::refused(200, 'orderId');
         }
-        if ((bool) $payment->getLivemode() !== $this->isLive($scope)) {
+        if ((bool) $payment->getLivemode() !== $isLive) {
             return self::refused(200, 'livemode');
         }
         $status = $payment->getStatus();
@@ -219,16 +321,14 @@ final class CallbackVerifier
 
     /**
      * The mode the callback names, so each mode verifies with its own key or secret.
-     *
-     * @param int[] $scope
      */
-    private function modeOf(\stdClass $data, array $scope): string
+    private static function modeOf(\stdClass $data, bool $isLive): string
     {
         if (isset($data->livemode) && is_bool($data->livemode)) {
             return $data->livemode ? 'live' : 'test';
         }
 
-        return $this->isLive($scope) ? 'live' : 'test';
+        return $isLive ? 'live' : 'test';
     }
 
     /**

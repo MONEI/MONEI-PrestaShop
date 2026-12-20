@@ -2,7 +2,15 @@ const crypto = require('crypto');
 const { test, expect } = require('../utils/test');
 const { login, moduleConfigureUrl, openModuleConfiguration } = require('../utils/admin');
 const { ADMIN_PATH, baseUrl } = require('../utils/env');
-const { getConfig, mysql, psEval, setConfig } = require('../utils/ps-cli');
+const {
+    countRegisteredAgentShops,
+    getConfig,
+    mysql,
+    psEval,
+    restoreConfig,
+    setConfig,
+    snapshotConfig,
+} = require('../utils/ps-cli');
 
 /**
  * Connect with MONEI: the admin checks of the start and disconnect branches of
@@ -36,6 +44,19 @@ const FAKE_LIVE = {
     MONEI_API_KEY: 'mk_live_e2e_not_a_key',
     MONEI_SIGNING_SECRET: 'mksec_live_e2e',
 };
+
+/**
+ * A manual Test key, as a shop that never connected stores it. The shop may hold
+ * a Connect key (mk_), so the rows about manual keys set one; nothing sends it.
+ */
+const MANUAL_TEST_KEY = 'pk_test_e2e_not_a_key';
+
+// The rows a Disconnect writes for AI agent sales, per shop.
+const AGENT_ROWS = [
+    'MONEI_AGENT_ENABLED',
+    'MONEI_AGENT_REGISTRATION_TEST',
+    'MONEI_AGENT_REGISTRATION_LIVE',
+];
 
 /**
  * Names of the stored connect states.
@@ -236,11 +257,21 @@ test.describe('Connect with MONEI', () => {
     test('a connected mode settles an unsigned callback through its payment row and a fetch', async ({
         playwright,
     }) => {
-        // A payment whose cart has no order yet.
+        // A payment whose cart has no order yet. A real cart of the default shop: the
+        // callback reads the keys of the cart's shop, which a multistore store keeps
+        // per shop, not for the whole installation.
+        const idCart = psEval(
+            "$c = new Cart(); $c->id_shop = (int) Configuration::get('PS_SHOP_DEFAULT');" +
+                ' $c->id_shop_group = (int) Shop::getGroupFromShop($c->id_shop);' +
+                " $c->id_currency = (int) Configuration::get('PS_CURRENCY_DEFAULT');" +
+                " $c->id_lang = (int) Configuration::get('PS_LANG_DEFAULT'); $c->add(); echo $c->id;"
+        )
+            .split('\n')
+            .pop();
         const pendingPaymentId = 'e2e0'.repeat(8);
         mysql(
             'INSERT INTO ps_monei2_payment (id_payment, id_cart, amount, status, date_add, date_upd) ' +
-                `VALUES ('${pendingPaymentId}', 999999, 100, 'PENDING', NOW(), NOW());`
+                `VALUES ('${pendingPaymentId}', ${Number(idCart)}, 100, 'PENDING', NOW(), NOW());`
         );
         // Live is connected with a key MONEI refuses; Test keeps the seeded manual key.
         const restore = keep(['MONEI_ACCOUNT_ID', 'MONEI_API_KEY', 'MONEI_SIGNING_SECRET']);
@@ -271,6 +302,7 @@ test.describe('Connect with MONEI', () => {
             await callback.dispose();
             restore();
             mysql(`DELETE FROM ps_monei2_payment WHERE id_payment = '${pendingPaymentId}';`);
+            mysql(`DELETE FROM ps_cart WHERE id_cart = ${Number(idCart)};`);
             mysql(`DELETE FROM ps_configuration WHERE name = 'MONEI_CALLBACK_FETCH_ATTEMPTS';`);
         }
     });
@@ -466,44 +498,58 @@ test.describe('Connect with MONEI', () => {
     });
 
     test('a shop with only manual keys has no Disconnect button', async ({ page }) => {
-        expect(
-            getConfig('MONEI_TEST_API_KEY').startsWith('pk_'),
-            'the seeded store uses a manual key'
-        ).toBe(true);
+        const restore = keep([...CREDENTIALS, 'MONEI_SIGNING_SECRET', 'MONEI_TEST_SIGNING_SECRET']);
+        setConfig('MONEI_TEST_API_KEY', MANUAL_TEST_KEY);
+        setConfig('MONEI_API_KEY', 'pk_live_e2e_not_a_key');
 
-        await openModuleConfiguration(page);
+        try {
+            await openModuleConfiguration(page);
 
-        await expect(page.locator('#monei-disconnect')).toHaveCount(0);
+            await expect(page.locator('#monei-disconnect')).toHaveCount(0);
+        } finally {
+            restore();
+        }
     });
 
     test('a manual-key shop is invited to connect, and an employee can dismiss it', async ({
         page,
     }) => {
         test.skip(!HTTPS, CONNECT_SKIP_REASON);
-        expect(
-            getConfig('MONEI_TEST_API_KEY').startsWith('pk_'),
-            'the seeded store uses a manual key'
-        ).toBe(true);
+        const restore = keep(['MONEI_TEST_API_KEY', 'MONEI_TEST_SIGNING_SECRET']);
+        setConfig('MONEI_TEST_API_KEY', MANUAL_TEST_KEY);
         const notice = page.locator('.alert', {
             hasText: 'Connect with MONEI to stop storing your account API key.',
         });
 
-        // The dashboard the login lands on is a legacy page; the module page is one
-        // where PrestaShop 9 prints no informations of the legacy controller.
-        await login(page);
-        await expect(page).toHaveURL(/controller=AdminDashboard/);
-        await expect(notice.first()).toBeVisible();
-        await openModuleConfiguration(page);
-        await expect(notice.first()).toBeVisible();
+        try {
+            // The dashboard the login lands on is a legacy page; the module page is one
+            // where PrestaShop 9 prints no informations of the legacy controller.
+            await login(page);
+            await expect(page).toHaveURL(/controller=AdminDashboard/);
+            // In shop 1, where the key is: a multistore back office opens in the
+            // all-shops context, whose own key is empty.
+            await page.goto(`${page.url()}&setShopContext=s-1`, {
+                waitUntil: 'domcontentloaded',
+            });
+            await expect(notice.first()).toBeVisible();
+            await openModuleConfiguration(page);
+            await expect(notice.first()).toBeVisible();
 
-        await notice.first().getByRole('link', { name: 'Dismiss' }).click();
-        await page.waitForLoadState('domcontentloaded');
-        await openModuleConfiguration(page);
+            await notice.first().getByRole('link', { name: 'Dismiss' }).click();
+            await page.waitForLoadState('domcontentloaded');
+            await openModuleConfiguration(page);
 
-        await expect(notice).toHaveCount(0);
+            await expect(notice).toHaveCount(0);
+        } finally {
+            restore();
+        }
     });
 
     test('Disconnect clears the connected mode and keeps a manual one', async ({ page }) => {
+        // Disconnect disables every AgentShop of the shop at MONEI. A registration in
+        // use is not this row's to take down.
+        expect(countRegisteredAgentShops(), 'no AgentShop is enabled').toBe('0');
+        const agentRows = snapshotConfig(AGENT_ROWS);
         const restore = keep([
             ...CREDENTIALS,
             'MONEI_SIGNING_SECRET',
@@ -511,6 +557,7 @@ test.describe('Connect with MONEI', () => {
             'MONEI_PRODUCTION_MODE',
         ]);
         Object.entries(FAKE_LIVE).forEach(([key, value]) => setConfig(key, value));
+        setConfig('MONEI_TEST_API_KEY', MANUAL_TEST_KEY);
         setConfig('MONEI_PRODUCTION_MODE', '0');
 
         try {
@@ -526,12 +573,12 @@ test.describe('Connect with MONEI', () => {
                 ['MONEI_ACCOUNT_ID', 'MONEI_API_KEY', 'MONEI_SIGNING_SECRET'].map(getConfig),
                 'the connected Live mode is cleared'
             ).toEqual(['', '', '']);
-            expect(
-                getConfig('MONEI_TEST_API_KEY').startsWith('pk_test_'),
-                'the manual Test key stays'
-            ).toBe(true);
+            expect(getConfig('MONEI_TEST_API_KEY'), 'the manual Test key stays').toBe(
+                MANUAL_TEST_KEY
+            );
         } finally {
             restore();
+            restoreConfig(AGENT_ROWS, agentRows);
         }
     });
 

@@ -11,6 +11,8 @@ use Monei\Model\PaymentStatus;
 use Order;
 use PsMonei\Exception\OrderException;
 use PsMonei\Helper\PaymentMethodFormatter;
+use PsMonei\Service\Agent\AgentAttemptStore;
+use PsMonei\Service\Agent\AgentOrder;
 use PsMonei\Service\LockService;
 use PsMonei\Service\Monei\MoneiService;
 
@@ -44,8 +46,14 @@ class OrderService
     /**
      * @param Payment|null $verifiedPayment The payment a callback's CallbackVerifier
      *                                      returned, used instead of a new fetch
+     * @param string $agentVerdict AgentOrder::rememberCallback for an agent cart: apply,
+     *                             or review (a success that must not pay: a new order is
+     *                             made in the failed state, an existing one gets a note)
+     *                             or cancelled (the cancelled order gets a note)
+     *
+     * @return bool false when another request holds the payment lock: nothing was done
      */
-    public function createOrUpdateOrder($moneiPaymentId, bool $redirectToConfirmationPage = false, ?Payment $verifiedPayment = null)
+    public function createOrUpdateOrder($moneiPaymentId, bool $redirectToConfirmationPage = false, ?Payment $verifiedPayment = null, string $agentVerdict = AgentOrder::VERDICT_APPLY): bool
     {
         $connection = \Db::getInstance();
 
@@ -57,8 +65,7 @@ class OrderService
         $lockName = 'payment_' . $moneiPaymentId . '_shop_' . $shopId;
 
         if (!$this->lockService->acquireLock($lockName, 30)) {
-            // Another process is handling this payment, so we can safely return
-            return;
+            return false;
         }
 
         try {
@@ -70,17 +77,24 @@ class OrderService
                 // If order already exists and redirect is requested, redirect to confirmation page
                 if ($redirectToConfirmationPage) {
                     $order = new \Order($orderPaymentExists['id_order']);
-                    if (\Validate::isLoadedObject($order)) {
+                    if (\Validate::isLoadedObject($order) && $verifiedPayment === null && AgentAttemptStore::isOrderCart((int) $order->id_cart)) {
+                        $this->refuseAgentReturn((string) $moneiPaymentId, $lockName, $redirectToConfirmationPage);
+                    } elseif (\Validate::isLoadedObject($order)) {
                         $cart = new \Cart($order->id_cart);
                         $customer = new \Customer($order->id_customer);
                         $this->handlePostOrderCreation($redirectToConfirmationPage, $cart, $customer, $order);
                     }
                 }
 
-                return;
+                return true;
             }
 
             $moneiPayment = $verifiedPayment ?? $this->moneiService->getMoneiPayment($moneiPaymentId);
+            if ($verifiedPayment === null && !empty(((array) $moneiPayment->getMetadata())['agentCheckoutId'])) {
+                $this->refuseAgentReturn((string) $moneiPaymentId, $lockName, $redirectToConfirmationPage);
+
+                return true;
+            }
 
             $cartId = $this->moneiService->getCartIdFromPayment($moneiPayment);
 
@@ -98,55 +112,83 @@ class OrderService
             ];
             $isTerminalFailure = in_array($paymentStatus, $terminalFailureStatuses, true);
 
-            $order = $this->handleExistingOrder($cartId, $orderStateId, $moneiPayment);
+            $existingOrder = \Order::getByCartId($cartId);
+            $existingOrder = \Validate::isLoadedObject($existingOrder) ? $existingOrder : null;
+            if ($existingOrder !== null && $existingOrder->module !== $this->moneiInstance->name) {
+                \Monei::logWarning('[MONEI] Order conflict - Different payment method [order_id=' . $existingOrder->id . ', existing_module=' . $existingOrder->module . ']');
 
-            // Create order only for non-terminal-failure payments
-            if (!$order && !$isTerminalFailure) {
-                $order = $this->createNewOrder($cart, $customer, $orderStateId, $moneiPayment);
-                // Update payment method name and details for new orders
-                $this->updateOrderPaymentMethodName($order, $moneiPayment);
-                $this->updateOrderPaymentDetails($order, $moneiPayment);
+                throw new OrderException('Order (' . $existingOrder->id . ') already exists with a different payment method.', OrderException::ORDER_ALREADY_EXISTS);
             }
 
-            // For terminal failure payments without an existing order, exit gracefully
-            if (!\Validate::isLoadedObject($order)) {
-                if ($isTerminalFailure) {
-                    \Monei::logDebug('[MONEI] Terminal failure payment without existing order - skipping order creation [payment_id=' . $moneiPaymentId . ', status=' . $paymentStatus . ']');
+            // Read inside the payment lock: a paid order keeps its state and its payment.
+            $guard = $existingOrder === null ? 'apply' : PaidOrderGuard::decide(
+                self::isOrderPaid((int) $existingOrder->id),
+                (string) $paymentStatus,
+                in_array(self::recordedPaymentId((int) $existingOrder->id, (string) $existingOrder->reference), [null, $moneiPaymentId], true)
+            );
 
-                    return;
+            if ($guard !== 'apply' || ($existingOrder !== null && $agentVerdict !== AgentOrder::VERDICT_APPLY)) {
+                $this->keepOrderUnchanged($existingOrder, $moneiPayment, $guard, $agentVerdict);
+                $postProcessData = [
+                    'redirect' => $redirectToConfirmationPage,
+                    'cart' => $cart,
+                    'customer' => $customer,
+                    'order' => $existingOrder,
+                ];
+            } else {
+                $order = $existingOrder;
+                if ($order !== null) {
+                    $this->updateExistingOrder($order, $orderStateId, $moneiPayment);
                 }
 
-                throw new OrderException('Order not found', OrderException::ORDER_NOT_FOUND);
+                // Create order only for non-terminal-failure payments
+                if (!$order && !$isTerminalFailure) {
+                    $order = $this->createNewOrder($cart, $customer, $orderStateId, $moneiPayment, $agentVerdict);
+                    // Update payment method name and details for new orders
+                    $this->updateOrderPaymentMethodName($order, $moneiPayment);
+                    $this->updateOrderPaymentDetails($order, $moneiPayment);
+                }
+
+                // For terminal failure payments without an existing order, exit gracefully
+                if (!\Validate::isLoadedObject($order)) {
+                    if ($isTerminalFailure) {
+                        \Monei::logDebug('[MONEI] Terminal failure payment without existing order - skipping order creation [payment_id=' . $moneiPaymentId . ', status=' . $paymentStatus . ']');
+
+                        return true;
+                    }
+
+                    throw new OrderException('Order not found', OrderException::ORDER_NOT_FOUND);
+                }
+
+                if (!$isTerminalFailure) {
+                    $this->moneiService->saveMoneiToken($moneiPayment, $customer->id);
+                }
+
+                // Allow modules to retrieve custom data after order creation
+                // Example: Retrieve tracking data from metadata, restore state, etc.
+                \Hook::exec('actionMoneiAfterOrderCreate', [
+                    'order' => $order,
+                    'payment' => $moneiPayment,
+                    'cart' => $cart,
+                    'customer' => $customer,
+                ]);
+
+                $this->moneiService->saveMoneiPayment($moneiPayment, $order->id);
+
+                // Flag order created or updated
+                $sql = 'INSERT IGNORE INTO ' . _DB_PREFIX_ . 'monei2_order_payment (id_order, id_payment, date_add)
+                    VALUES (' . (int) $order->id . ', "' . pSQL($moneiPaymentId) . '", NOW())';
+                if ($connection->execute($sql)) {
+                }
+
+                // Store variables for post-processing
+                $postProcessData = [
+                    'redirect' => $redirectToConfirmationPage,
+                    'cart' => $cart,
+                    'customer' => $customer,
+                    'order' => $order,
+                ];
             }
-
-            if (!$isTerminalFailure) {
-                $this->moneiService->saveMoneiToken($moneiPayment, $customer->id);
-            }
-
-            // Allow modules to retrieve custom data after order creation
-            // Example: Retrieve tracking data from metadata, restore state, etc.
-            \Hook::exec('actionMoneiAfterOrderCreate', [
-                'order' => $order,
-                'payment' => $moneiPayment,
-                'cart' => $cart,
-                'customer' => $customer,
-            ]);
-
-            $this->moneiService->saveMoneiPayment($moneiPayment, $order->id);
-
-            // Flag order created or updated
-            $sql = 'INSERT IGNORE INTO ' . _DB_PREFIX_ . 'monei2_order_payment (id_order, id_payment, date_add)
-                VALUES (' . (int) $order->id . ', "' . pSQL($moneiPaymentId) . '", NOW())';
-            if ($connection->execute($sql)) {
-            }
-
-            // Store variables for post-processing
-            $postProcessData = [
-                'redirect' => $redirectToConfirmationPage,
-                'cart' => $cart,
-                'customer' => $customer,
-                'order' => $order,
-            ];
         } catch (OrderException $e) {
             \Monei::logWarning('[MONEI] Order processing warning [payment_id=' . $moneiPaymentId . ', error=' . $e->getMessage() . ']');
 
@@ -174,6 +216,8 @@ class OrderService
                 $postProcessData['order']
             );
         }
+
+        return true;
     }
 
     private function determineOrderStateId($moneiPaymentStatus)
@@ -182,10 +226,12 @@ class OrderService
             PaymentStatus::REFUNDED => 'MONEI_STATUS_REFUNDED',
             PaymentStatus::PARTIALLY_REFUNDED => 'MONEI_STATUS_PARTIALLY_REFUNDED',
             PaymentStatus::PENDING => 'MONEI_STATUS_PENDING',
-            PaymentStatus::SUCCEEDED => 'MONEI_STATUS_SUCCEEDED',
+            PaymentStatus::PENDING_PROCESSING => 'MONEI_STATUS_PENDING',
             PaymentStatus::AUTHORIZED => 'MONEI_STATUS_AUTHORIZED',
         ];
-        $configKey = $statusMap[$moneiPaymentStatus] ?? 'MONEI_STATUS_FAILED';
+        $configKey = in_array($moneiPaymentStatus, PaidOrderGuard::SUCCESS_STATUSES, true)
+            ? 'MONEI_STATUS_SUCCEEDED'
+            : ($statusMap[$moneiPaymentStatus] ?? 'MONEI_STATUS_FAILED');
 
         return (int) \Configuration::get($configKey);
     }
@@ -236,22 +282,90 @@ class OrderService
         return $customer;
     }
 
-    private function handleExistingOrder($cartId, $orderStateId, $moneiPayment)
+    /**
+     * The buyer's return with an agent payment changes nothing: only its verified
+     * callback settles it, under the checkout lock (AgentOrder::rememberCallback).
+     * The buyer goes to guest tracking, the agent completeUrl, never to the order
+     * page of the checkout's guest.
+     */
+    private function refuseAgentReturn(string $moneiPaymentId, string $lockName, bool $redirect): void
     {
-        $existingOrder = \Order::getByCartId($cartId);
-        if (\Validate::isLoadedObject($existingOrder)) {
-            if ($existingOrder->module !== $this->moneiInstance->name) {
-                \Monei::logWarning('[MONEI] Order conflict - Different payment method [order_id=' . $existingOrder->id . ', existing_module=' . $existingOrder->module . ']');
+        \Monei::logWarning('[MONEI] Agent payment return not processed: only its callback settles it [payment_id=' . $moneiPaymentId . ']');
+        if ($redirect) {
+            // Tools::redirect() exits, so the finally block does not run.
+            $this->lockService->releaseLock($lockName);
+            \Tools::redirect($this->context->link->getPageLink('guest-tracking'));
+        }
+    }
 
-                throw new OrderException('Order (' . $existingOrder->id . ') already exists with a different payment method.', OrderException::ORDER_ALREADY_EXISTS);
-            }
+    /**
+     * A callback that must not change the order: a payment that is not the paid
+     * order's own (PaidOrderGuard), or an agent success that must not pay. A success
+     * gets a note for staff and the monei2_order_payment marker, so a repeated
+     * callback returns early and adds no second note. Nothing else is written: the
+     * order's state and the payment createRefund finds stay as they are.
+     */
+    private function keepOrderUnchanged(\Order $order, Payment $payment, string $guard, string $agentVerdict): void
+    {
+        $paymentId = (string) $payment->getId();
+        if ($guard === 'ignore') {
+            \Monei::logWarning('[MONEI] Callback of another payment ignored on a paid order [order_id=' . $order->id
+                . ', payment_id=' . $paymentId . ', status=' . $payment->getStatus() . ']');
 
-            $this->updateExistingOrder($existingOrder, $orderStateId, $moneiPayment);
-
-            return $existingOrder;
+            return;
         }
 
-        return null;
+        if ($guard === 'flag') {
+            $message = 'Payment ' . $paymentId . ' succeeded on this order, which another payment already paid. Refund it if it is a duplicate charge.';
+        } elseif ($agentVerdict === AgentOrder::VERDICT_CANCELLED) {
+            $message = 'Payment ' . $paymentId . ' succeeded after this order was cancelled. The order stays cancelled. Refund the payment.';
+        } else {
+            $message = 'Payment ' . $paymentId . ' succeeded while this order is held for review. The order state was not changed. Check the payments before fulfillment and refund what is not needed.';
+        }
+        \Monei::logWarning('[MONEI] ' . $message . ' [order_id=' . $order->id . ']');
+        $this->moneiInstance->addOrderNote($order, '[MONEI] ' . $message);
+
+        \Db::getInstance()->execute('INSERT IGNORE INTO ' . _DB_PREFIX_ . 'monei2_order_payment (id_order, id_payment, date_add)
+            VALUES (' . (int) $order->id . ', "' . pSQL($paymentId) . '", NOW())');
+    }
+
+    /**
+     * Whether the order ever reached a paid state. A direct query, not
+     * Order::hasBeenPaid(): its history cache can predate the lock.
+     */
+    public static function isOrderPaid(int $idOrder): bool
+    {
+        return (int) \Db::getInstance()->getValue(
+            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'order_history` oh INNER JOIN `' . _DB_PREFIX_ . 'order_state` os'
+            . ' ON os.`id_order_state` = oh.`id_order_state` WHERE oh.`id_order` = ' . $idOrder . ' AND os.`paid` = 1',
+            false
+        ) > 0;
+    }
+
+    /**
+     * The MONEI payment the order records: its order_payment transaction id, else the
+     * first succeeded (or since paid out or refunded) monei2_payment row linked to it. Null when
+     * it records none, as after a crash between setCurrentState and the transaction
+     * id write.
+     */
+    public static function recordedPaymentId(int $idOrder, string $reference): ?string
+    {
+        $db = \Db::getInstance();
+        $paymentId = (string) $db->getValue(
+            'SELECT `transaction_id` FROM `' . _DB_PREFIX_ . 'order_payment` WHERE `order_reference` = \'' . pSQL($reference)
+            . '\' AND `transaction_id` <> \'\' ORDER BY `id_order_payment` ASC',
+            false
+        );
+        if ($paymentId === '') {
+            // id_payment is a VARCHAR key, so date_add is the only insertion order.
+            $paymentId = (string) $db->getValue(
+                'SELECT `id_payment` FROM `' . _DB_PREFIX_ . 'monei2_payment` WHERE `id_order` = ' . $idOrder
+                . ' AND `status` IN (\'SUCCEEDED\', \'PAID_OUT\', \'REFUNDED\', \'PARTIALLY_REFUNDED\') ORDER BY `date_add` ASC, `id_payment` ASC',
+                false
+            );
+        }
+
+        return $paymentId === '' ? null : $paymentId;
     }
 
     private function updateExistingOrder($order, $orderStateId, $moneiPayment)
@@ -378,7 +492,7 @@ class OrderService
         }
     }
 
-    private function createNewOrder($cart, $customer, $orderStateId, $moneiPayment)
+    private function createNewOrder($cart, $customer, $orderStateId, $moneiPayment, string $agentVerdict)
     {
         // Prepare extra vars with payment details
         $extraVars = ['transaction_id' => $moneiPayment->getId()];
@@ -461,6 +575,12 @@ class OrderService
 
             $orderStateId = (int) \Configuration::get('MONEI_STATUS_FAILED');
         }
+        if ($agentVerdict === AgentOrder::VERDICT_REVIEW) {
+            \Monei::logWarning('[MONEI] Agent checkout held for review, creating order in failed state [cart_id=' . $cart->id
+                . ', payment_id=' . $moneiPayment->getId() . ']');
+
+            $orderStateId = (int) \Configuration::get('MONEI_STATUS_FAILED');
+        }
 
         \Monei::logDebug('[MONEI] Creating new order [cart_id=' . $cart->id
             . ', payment_id=' . $moneiPayment->getId()
@@ -491,6 +611,11 @@ class OrderService
                     . ' (' . $moneiPayment->getAmount() . ' ' . $moneiPayment->getCurrency() . ')'
                     . ' does not match the cart total (' . $cartAmount . ' ' . $cartCurrency . ').'
                     . ' The order was created in the failed state.');
+            }
+            if ($agentVerdict === AgentOrder::VERDICT_REVIEW) {
+                $this->moneiInstance->addOrderNote($order, '[MONEI] Payment ' . $moneiPayment->getId()
+                    . ' succeeded while this agent checkout is held for review: an earlier payment did not match the order.'
+                    . ' The order was created in the failed state. Check the payments before fulfillment and refund what is not needed.');
             }
         }
 

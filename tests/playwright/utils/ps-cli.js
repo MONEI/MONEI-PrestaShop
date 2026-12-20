@@ -193,6 +193,58 @@ const unregisterHook = (hookName) =>
  */
 const deleteConfig = (key) => psEval(`Configuration::deleteByName('${key}');`);
 
+let configSnapshots = 0;
+
+/**
+ * Copy the rows of these names, of every shop, to a table of their own. Keys and
+ * signing secrets stay inside MySQL, so they never pass through a command line or
+ * a test report.
+ *
+ * @param {string[]} names - Configuration names
+ * @return {string} The table restoreConfig() needs
+ */
+const snapshotConfig = (names) => {
+    configSnapshots += 1;
+    const table = `ps_e2e_config_${configSnapshots}`;
+    mysql(
+        `DROP TABLE IF EXISTS ${table}; CREATE TABLE ${table} AS SELECT * FROM ps_configuration WHERE name IN ('${names.join("','")}');`
+    );
+
+    return table;
+};
+
+/**
+ * Put back the rows snapshotConfig() copied, per shop, and drop its table.
+ *
+ * @param {string[]} names - The names given to snapshotConfig()
+ * @param {string}   table - Its table
+ */
+const restoreConfig = (names, table) =>
+    mysql(
+        `DELETE FROM ps_configuration WHERE name IN ('${names.join("','")}'); INSERT INTO ps_configuration SELECT * FROM ${table}; DROP TABLE ${table};`
+    );
+
+/**
+ * Count the agent rows, of every shop, that may stand for an AgentShop enabled at
+ * MONEI: a toggle on, a failed disable, or a registration that is enabled, pending
+ * or possibly applied (AgentRegistration::mayBeRegistered). A disabled
+ * registration and the rows a Disconnect leaves do not count.
+ *
+ * @return {string} The count
+ */
+const countRegisteredAgentShops = () =>
+    psEval(
+        "$rows = Db::getInstance()->executeS(\"SELECT value FROM \" . _DB_PREFIX_ . \"configuration WHERE name IN ('MONEI_AGENT_ENABLED', 'MONEI_AGENT_DISABLE_WARNING', 'MONEI_AGENT_REGISTRATION_TEST', 'MONEI_AGENT_REGISTRATION_LIVE')\", true, false);" +
+            '$count = 0;' +
+            'foreach ($rows as $row) {' +
+            '  $state = json_decode((string) $row["value"], true);' +
+            '  $count += is_array($state)' +
+            '    ? (!empty($state["enabled"]) || isset($state["pending"]) || !empty($state["mayBeRegistered"]))' +
+            '    : $row["value"] === "1";' +
+            '}' +
+            'echo $count;'
+    );
+
 /**
  * Read the current state of an order.
  *
@@ -408,6 +460,7 @@ module.exports = {
     syncShopDomain,
     tunnelUrl,
     console: console_,
+    countRegisteredAgentShops,
     exec,
     getConfig,
     getOrderState,
@@ -418,9 +471,11 @@ module.exports = {
     mysql,
     psEval,
     resetModule,
+    restoreConfig,
     setConfig,
     setOrderState,
     setStock,
+    snapshotConfig,
     uninstallModule,
     upgradeModule,
 };
