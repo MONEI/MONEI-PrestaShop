@@ -513,9 +513,12 @@ class PrestaShopAgentShop implements AgentShopInterface
             }
             $idDefault = (int) \Configuration::get('PS_COUNTRY_DEFAULT');
             $iso = (string) \Country::getIsoById($idDefault);
-            // The state core's Address::initialize() priced the address-free quote
-            // with, so the order total matches it, also where the country has states.
-            $fallbackState = $idDefault === (int) \Configuration::get('PS_SHOP_COUNTRY_ID') ? (int) \Configuration::get('PS_SHOP_STATE_ID') : 0;
+            // The state and postcode core's Address::initialize() priced the
+            // address-free quote with, so the order is taxed as quoted. The state
+            // may be 0 where the country has states.
+            $isShopCountry = $idDefault === (int) \Configuration::get('PS_SHOP_COUNTRY_ID');
+            $fallbackState = $isShopCountry ? (int) \Configuration::get('PS_SHOP_STATE_ID') : 0;
+            $normalized['postcode'] = $isShopCountry ? (string) \Configuration::get('PS_SHOP_CODE') : '';
         }
 
         $idCountry = (int) \Country::getByIso($iso);

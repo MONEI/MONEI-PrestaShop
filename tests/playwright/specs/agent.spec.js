@@ -1531,35 +1531,93 @@ test.describe('agent seller: quote and order routes', () => {
         });
     });
 
-    test('a virtual order with no address reaches the create when the default country has states', async ({
-        request,
-    }) => {
-        // Bug caught: the fallback address of an address-free virtual order takes the
-        // default country and no state, the country needs one, no address is saved,
-        // and every order of a quoted cart answers an error.
-        const rows = snapshotConfig(['PS_COUNTRY_DEFAULT']);
-        const us = mysql("SELECT id_country FROM ps_country WHERE iso_code = 'US';");
-        setShopConfig(1, 'PS_COUNTRY_DEFAULT', us);
-        try {
+    test.describe('a virtual order with no address takes the address the quote priced', () => {
+        const SHOP_ADDRESS = [
+            'PS_COUNTRY_DEFAULT',
+            'PS_SHOP_COUNTRY_ID',
+            'PS_SHOP_STATE_ID',
+            'PS_SHOP_CODE',
+        ];
+        const products = 'id_product = 12';
+        const addressOfCart = (idCart) =>
+            mysql(
+                `SELECT CONCAT_WS('/', a.id_country, a.id_state, a.postcode) FROM ps_address a JOIN ps_cart c ON c.id_address_delivery = a.id_address WHERE c.id_cart = ${Number(idCart)};`
+            );
+        let configRows;
+        let product;
+        let productShops;
+        let stock;
+
+        test.beforeEach(() => {
+            configRows = snapshotConfig(SHOP_ADDRESS);
+            product = snapshotRows('product', products);
+            productShops = snapshotRows('product_shop', products);
+            // The paid order takes stock.
+            stock = snapshotRows('stock_available', products);
+            mysql(
+                `UPDATE ps_product SET id_tax_rules_group = ${taxGroup} WHERE ${products}; UPDATE ps_product_shop SET id_tax_rules_group = ${taxGroup} WHERE ${products};`
+            );
+        });
+
+        test.afterEach(() => {
+            restoreConfig(SHOP_ADDRESS, configRows);
+            restoreRows('product', products, product);
+            restoreRows('product_shop', products, productShops);
+            restoreRows('stock_available', products, stock);
+        });
+
+        test('in a default country with states, and the order is paid', async ({ request }) => {
+            // Bug caught: the fallback address takes the default country and no state,
+            // the country needs one, no address is saved, and every order of the
+            // quoted cart answers total_changed.
+            const [es, states] = mysql(
+                "SELECT id_country, contains_states FROM ps_country WHERE iso_code = 'ES';"
+            ).split('\t');
+            mysql("UPDATE ps_country SET contains_states = 1 WHERE iso_code = 'ES';");
+            try {
+                const id = newCheckoutId();
+                const args = { id, lines: [{ id: '12', quantity: 1 }] };
+                const attempt = await createAttempt(request, args);
+                // 9.00 + 21 % (ES, no postcode).
+                expect(attempt.total).toBe(1089);
+                expect(addressOfCart(attempt.idCart)).toBe(`${es}/0/`);
+                expect((await callback(request, succeeded(attempt.paymentId))).status()).toBe(200);
+
+                const placed = orderOfCart(attempt.idCart);
+                expect(placed).toMatchObject({ state: 2, total: 1089 });
+                expect(isPaid(placed.idOrder)).toBe(true);
+            } finally {
+                mysql(
+                    `UPDATE ps_country SET contains_states = ${Number(states)} WHERE iso_code = 'ES';`
+                );
+            }
+        });
+
+        test("in the shop's country, the shop's state and postcode", async ({ request }) => {
+            // Bug caught: the quote is taxed at the shop's state (core
+            // Address::initialize), the order address has none, and the order
+            // answers total_changed.
+            const us = mysql("SELECT id_country FROM ps_country WHERE iso_code = 'US';");
+            const ny = mysql(
+                `SELECT id_state FROM ps_state WHERE iso_code = 'NY' AND id_country = ${us};`
+            );
+            setShopConfig(1, 'PS_COUNTRY_DEFAULT', us);
+            setShopConfig(1, 'PS_SHOP_COUNTRY_ID', us);
+            setShopConfig(1, 'PS_SHOP_STATE_ID', ny);
+            setShopConfig(1, 'PS_SHOP_CODE', '10001');
             const id = newCheckoutId();
             const { quote, order } = await quoteAndOrder(request, {
                 id,
                 lines: [{ id: '12', quantity: 1 }],
             });
-            expect(quote.messages).toEqual([]);
-            expect(quote.totals.total).toBe(900);
+            // 9.00 + 8 % (NY).
+            expect(quote.totals.total).toBe(972);
             // The reservation stores the create amount before MONEI answers (Bizum
-            // refuses a US buyer, so the order itself is create_failed).
+            // refuses a US buyer).
             expect(order.body.error, JSON.stringify(order.body)).not.toBe('total_changed');
-            expect(attemptRows(id)).toMatch(/^1\t900\tEUR\t/);
-            expect(
-                mysql(
-                    `SELECT a.id_country, a.id_state FROM ps_address a JOIN ps_cart c ON c.id_address_delivery = a.id_address WHERE c.id_cart = ${Number(checkoutRow(id).idCart)};`
-                )
-            ).toBe(`${us}\t0`);
-        } finally {
-            restoreConfig(['PS_COUNTRY_DEFAULT'], rows);
-        }
+            expect(attemptRows(id)).toMatch(/^1\t972\tEUR\t/);
+            expect(addressOfCart(checkoutRow(id).idCart)).toBe(`${us}/${ny}/10001`);
+        });
     });
 
     test.describe('agent callbacks (Task 7)', () => {
