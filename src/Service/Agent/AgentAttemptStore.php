@@ -95,10 +95,15 @@ class AgentAttemptStore implements AgentAttemptStoreInterface
         }
 
         $cart = $this->newCart($checkout['idCustomer']);
-        \Db::getInstance()->execute(
+        $isLinked = \Db::getInstance()->execute(
             'UPDATE `' . _DB_PREFIX_ . 'monei2_agent_checkout` SET `id_quote_cart` = ' . (int) $cart->id
             . ' WHERE `checkout_id` = \'' . pSQL($checkout['checkoutId']) . '\''
         );
+        if (!$isLinked) {
+            $cart->delete();
+
+            throw new \RuntimeException('The agent quote cart was not linked to its checkout');
+        }
 
         return $cart;
     }
@@ -235,7 +240,9 @@ class AgentAttemptStore implements AgentAttemptStoreInterface
         $cart->id_lang = (int) $this->context->language->id;
         $cart->id_currency = (int) \Configuration::get('PS_CURRENCY_DEFAULT');
         $cart->secure_key = $customer->secure_key;
-        $cart->add();
+        if (!$cart->add() || !$cart->id) {
+            throw new \RuntimeException('The agent checkout cart was not created');
+        }
 
         return $cart;
     }

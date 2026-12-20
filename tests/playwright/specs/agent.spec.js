@@ -418,7 +418,8 @@ const snapshotConfig = (names) =>
 const restoreConfig = (names, rows) =>
     psEval(
         `$db = Db::getInstance(); $db->execute("DELETE FROM "._DB_PREFIX_."configuration WHERE name IN ('${names.join("','")}')");` +
-            `foreach (${php64(rows)} as $r) { $r['date_add'] = $r['date_upd'] = date('Y-m-d H:i:s'); $db->insert('configuration', $r, true); }`
+            // Db::insert() does not escape: a JSON value would lose its backslashes.
+            `foreach (${php64(rows)} as $r) { $r['value'] = $r['value'] === null ? null : pSQL($r['value'], true); $r['date_add'] = $r['date_upd'] = date('Y-m-d H:i:s'); $db->insert('configuration', $r, true); }`
     );
 
 const CONFIG = [
@@ -1026,6 +1027,39 @@ test.describe('agent seller: quote and order routes', () => {
             }
         });
 
+        test('two lines of one product are out_of_stock when together they pass its stock', async ({
+            request,
+        }) => {
+            // Bug caught: 7 and 7-0 fill one cart line, the second add fails on stock,
+            // and each line alone fits, so the quote drops a unit with no message.
+            const [quantity, outOfStock] = mysql(
+                'SELECT quantity, out_of_stock FROM ps_stock_available WHERE id_product = 7 AND id_product_attribute = 0 AND id_shop = 1;'
+            ).split('\t');
+            try {
+                setStock(7, 0, 2, 0);
+                const { body } = await answer(
+                    await post(
+                        request,
+                        'quote',
+                        quoteBody({
+                            id: newCheckoutId(),
+                            lines: [
+                                { id: '7', quantity: 2 },
+                                { id: '7-0', quantity: 1 },
+                            ],
+                            address: MADRID,
+                        })
+                    )
+                );
+                expect(body.messages).toEqual([
+                    { code: 'out_of_stock', lineId: '7' },
+                    { code: 'out_of_stock', lineId: '7-0' },
+                ]);
+            } finally {
+                setStock(7, 0, quantity, outOfStock);
+            }
+        });
+
         test('an address no carrier serves is no_shipping, a virtual cart needs no shipping', async ({
             request,
         }) => {
@@ -1360,6 +1394,10 @@ test.describe('agent seller: quote and order routes', () => {
                         active: mysql(
                             `SELECT active FROM ps_currency WHERE id_currency = ${existing};`
                         ),
+                        isOnShop:
+                            mysql(
+                                `SELECT COUNT(*) FROM ps_currency_shop WHERE id_currency = ${existing} AND id_shop = 1;`
+                            ) !== '0',
                     };
                 }
                 const idCurrency = psEval(
@@ -1368,7 +1406,7 @@ test.describe('agent seller: quote and order routes', () => {
                 );
                 created.push(idCurrency);
 
-                return { id: idCurrency, active: '0' };
+                return { id: idCurrency, active: '0', isOnShop: true };
             };
             const currencies = [ensure('JPY', '392', 0), ensure('JOD', '400', 3)];
             try {
@@ -1430,9 +1468,12 @@ test.describe('agent seller: quote and order routes', () => {
                 }
             } finally {
                 setEverywhere('PS_CURRENCY_DEFAULT', '1');
-                for (const { id: idCurrency, active } of currencies) {
+                for (const { id: idCurrency, active, isOnShop } of currencies) {
                     mysql(
-                        `UPDATE ps_currency SET active = ${active} WHERE id_currency = ${idCurrency};`
+                        `UPDATE ps_currency SET active = ${active} WHERE id_currency = ${idCurrency};` +
+                            (isOnShop
+                                ? ''
+                                : ` DELETE FROM ps_currency_shop WHERE id_currency = ${idCurrency} AND id_shop = 1;`)
                     );
                 }
                 for (const idCurrency of created) {
@@ -1782,6 +1823,30 @@ test.describe('agent seller: quote and order routes', () => {
                     `SELECT CONCAT(d.postcode, '|', i.postcode, '|', IFNULL(i.dni, '')) FROM ps_orders o JOIN ps_address d ON d.id_address = o.id_address_delivery JOIN ps_address i ON i.id_address = o.id_address_invoice WHERE o.id_order = ${placed.idOrder};`
                 )
             ).toBe('75001|28013|');
+        });
+
+        test('the buyer phone fills the addresses that have none', async ({ request }) => {
+            // Bug caught: an agent sends the phone only in buyer.phone, and the order
+            // and the payment get no contact number. Only orderBody's buyer has a phone.
+            const paris = { ...PARIS };
+            const madrid = { ...MADRID };
+            delete paris.phone_number;
+            delete madrid.phone_number;
+            const args = { id: newCheckoutId(), address: paris, selected: CARRIER };
+            const quote = await answer(await post(request, 'quote', quoteBody(args)));
+            expect(quote.status).toBe(200);
+            const order = await answer(
+                await post(request, 'order', {
+                    ...orderBody({ ...args, expectedTotal: quote.body.totals.total }),
+                    billingAddress: madrid,
+                })
+            );
+            expect(order.body.paymentId, JSON.stringify(order.body)).toBeTruthy();
+            expect(
+                mysql(
+                    `SELECT CONCAT(d.phone, '|', i.phone) FROM ps_cart c JOIN ps_address d ON d.id_address = c.id_address_delivery JOIN ps_address i ON i.id_address = c.id_address_invoice WHERE c.id_cart = ${checkoutRow(args.id).idCart};`
+                )
+            ).toBe('+34600000000|+34600000000');
         });
 
         test('a test payment still pays its order after the shop switches to live', async ({
@@ -2599,6 +2664,32 @@ test.describe('agent seller: quote and order routes', () => {
             }
         });
 
+        test('a product only the guest group may see is in the feed, as the quote sells it', async ({
+            request,
+        }) => {
+            // Bug caught: the feed checks the visitor group, so it leaves out a product
+            // the agent's guest can quote and order. Product 12 is in categories 2 and 9.
+            const where = 'id_category IN (2, 9) AND id_group = 1';
+            const visitor = snapshotRows('category_group', where);
+            try {
+                mysql(`DELETE FROM ps_category_group WHERE ${where};`);
+                clearFeedCache();
+                expect((await getFeed(request)).map((row) => row.item_id)).toContain('12');
+                const { body } = await answer(
+                    await post(
+                        request,
+                        'quote',
+                        quoteBody({ id: newCheckoutId(), lines: [{ id: '12', quantity: 1 }] })
+                    )
+                );
+                expect(body.messages).toEqual([]);
+                expect(body.lines.map((l) => l.id)).toEqual(['12']);
+            } finally {
+                restoreRows('category_group', where, visitor);
+                clearFeedCache();
+            }
+        });
+
         test('every item_id quotes, and its quote total is the feed price', async ({ request }) => {
             // Bug caught: the feed advertises ids the shop cannot quote, or a price
             // the buyer is not charged (Woo test_plain_permalink…).
@@ -2671,9 +2762,7 @@ test.describe('agent seller: quote and order routes', () => {
                 'stock_available',
                 'id_product = 6 AND id_product_attribute = 0'
             );
-            const managed = mysql(
-                "SELECT value FROM ps_configuration WHERE name = 'PS_STOCK_MANAGEMENT';"
-            );
+            const managed = snapshotConfig(['PS_STOCK_MANAGEMENT']);
             const availability = async () =>
                 (await getFeed(request)).find((row) => row.item_id === '6').availability;
             try {
@@ -2686,7 +2775,7 @@ test.describe('agent seller: quote and order routes', () => {
                 clearFeedCache();
                 expect(await availability()).toBe('in_stock');
             } finally {
-                setEverywhere('PS_STOCK_MANAGEMENT', managed);
+                restoreConfig(['PS_STOCK_MANAGEMENT'], managed);
                 restoreRows(
                     'stock_available',
                     'id_product = 6 AND id_product_attribute = 0',

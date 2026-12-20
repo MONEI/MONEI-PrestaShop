@@ -29,10 +29,11 @@ const PRODUCT = fixture(
 test.describe('express checkout: countries needing an identification number', () => {
     // The server guards hold for any wallet; createOrder refuses a method the MONEI
     // account does not offer, so the rows post one it does.
-    const WALLET = isMethodOffered('paypal') ? 'paypal' : 'googlePay';
+    let wallet;
     let allowGoogle;
 
     test.beforeAll(() => {
+        wallet = isMethodOffered('paypal') ? 'paypal' : 'googlePay';
         allowGoogle = getConfig('MONEI_ALLOW_GOOGLE');
         setConfig('MONEI_EXPRESS_ENABLED', '1');
         setConfig('MONEI_EXPRESS_LOCATIONS', 'product,cart,checkout');
@@ -88,7 +89,7 @@ test.describe('express checkout: countries needing an identification number', ()
             data: {
                 action: 'createOrder',
                 token,
-                paymentMethod: WALLET,
+                paymentMethod: wallet,
                 // The express cart is adopted only at createOrder, never at mount.
                 expressCartId: cart.expressCartId,
                 email: 'express-country-guard@example.com',
@@ -129,7 +130,7 @@ test.describe('express checkout: countries needing an identification number', ()
             data: {
                 action: 'createOrder',
                 token,
-                paymentMethod: WALLET,
+                paymentMethod: wallet,
                 expressCartId: cart.expressCartId,
                 email: 'express-country-ok@example.com',
                 shippingDetails: {

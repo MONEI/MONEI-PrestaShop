@@ -63,7 +63,11 @@ function upgrade_module_2_4_0($module)
             $module->registerHook('actionDispatcherBefore', $missing);
         }
         foreach ($moduleShops as $row) {
-            $db->insert('module_shop', $row, false, false, Db::INSERT_IGNORE);
+            if (!$db->insert('module_shop', $row, false, false, Db::INSERT_IGNORE)) {
+                Monei::logError('[MONEI] Upgrade to 2.4.0 could not put back MONEI on shop ' . (int) $row['id_shop']);
+
+                return false;
+            }
         }
         if ($missingOn()) {
             Monei::logError('[MONEI] Upgrade to 2.4.0 could not register hook actionDispatcherBefore');

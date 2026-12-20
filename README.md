@@ -373,7 +373,11 @@ Known limits:
   Disconnect) in the context of a shop group or of all shops does not update the
   agent registrations of the shops. Change the keys in the context of each shop.
   If you changed them at group or all-shops level, connect again in the context
-  of each shop that sells through AI agents.
+  of each shop that sells through AI agents, and turn **Sell through AI agents**
+  on again where it is off.
+- With taxes based on the invoice address (**International > Taxes**, *Based
+  on*), an agent order whose billing address is taxed differently from its
+  shipping address is refused: the quote prices the tax of the shipping address.
 
 ## Developer Hooks
 

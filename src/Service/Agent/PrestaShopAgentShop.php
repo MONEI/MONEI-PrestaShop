@@ -295,7 +295,8 @@ class PrestaShopAgentShop implements AgentShopInterface
         \Cart::resetStaticCache();
 
         $source = $request['shippingAddress'] ?? ($isOrder ? ($request['billingAddress'] ?? null) : null);
-        $idAddress = $this->writeAddress($cart, $customer, (array) $source, $isOrder ? (string) $request['buyer']['name'] : '', $isOrder);
+        $buyerPhone = $isOrder ? (string) ($request['buyer']['phone'] ?? '') : '';
+        $idAddress = $this->writeAddress($cart, $customer, self::withPhone((array) $source, $buyerPhone), $isOrder ? (string) $request['buyer']['name'] : '', $isOrder);
         // The lines follow the address, as Cart::updateAddressId moves them.
         \Db::getInstance()->execute(
             'UPDATE `' . _DB_PREFIX_ . 'cart_product` SET `id_address_delivery` = ' . (int) $idAddress . ' WHERE `id_cart` = ' . (int) $cart->id
@@ -304,7 +305,7 @@ class PrestaShopAgentShop implements AgentShopInterface
         $cart->id_address_invoice = $idAddress;
         $cart->update();
         if ($isOrder && $idAddress && isset($request['shippingAddress'], $request['billingAddress'])) {
-            $this->writeBillingAddress($cart, $customer, $request['billingAddress'], new \Address($idAddress));
+            $this->writeBillingAddress($cart, $customer, self::withPhone($request['billingAddress'], $buyerPhone), new \Address($idAddress));
         }
         $this->useCart($cart, $customer);
 
@@ -386,11 +387,20 @@ class PrestaShopAgentShop implements AgentShopInterface
             $held[$key] = ($held[$key] ?? 0) + (int) $product['cart_quantity'];
         }
 
+        // Lines of one product, such as 42 and 42-0, fill one cart line.
+        $items = [];
+        $wanted = [];
+        foreach ($requestLines as $i => $line) {
+            $items[$i] = $this->sellable($line['id'], $line['quantity']);
+            $key = $items[$i]['idProduct'] . '-' . $items[$i]['idAttribute'];
+            $wanted[$key] = ($wanted[$key] ?? 0) + $line['quantity'];
+        }
+
         $messages = [];
-        foreach ($requestLines as $line) {
-            $item = $this->sellable($line['id'], $line['quantity']);
-            $code = $item['code'] ?? null;
-            if ($code === null && ($held[$item['idProduct'] . '-' . $item['idAttribute']] ?? 0) < $line['quantity']) {
+        foreach ($requestLines as $i => $line) {
+            $key = $items[$i]['idProduct'] . '-' . $items[$i]['idAttribute'];
+            $code = $items[$i]['code'] ?? null;
+            if ($code === null && ($held[$key] ?? 0) < $wanted[$key]) {
                 $code = 'out_of_stock';
             }
             if ($code !== null) {
@@ -431,7 +441,7 @@ class PrestaShopAgentShop implements AgentShopInterface
             || $product->visibility === 'none'
             || \Configuration::isCatalogMode()
             || !$product->isAssociatedToShop($idShop)
-            || !$product->checkAccess((int) $this->context->customer->id)
+            || !$this->hasGuestAccess($product)
             || \Product::getRequiredCustomizableFieldsStatic($item['idProduct'])
             || !$isOwnCombination) {
             return $item + ['code' => 'not_found'];
@@ -445,6 +455,25 @@ class PrestaShopAgentShop implements AgentShopInterface
         }
 
         return $item;
+    }
+
+    /**
+     * Whether the checkout's guest may see the product. The feed runs with no
+     * customer, where core would check the visitor group; the quote's guest is in
+     * the guest group.
+     */
+    private function hasGuestAccess(\Product $product): bool
+    {
+        $idCustomer = (int) $this->context->customer->id;
+        if ($idCustomer || !\Group::isFeatureActive()) {
+            return $product->checkAccess($idCustomer);
+        }
+
+        return (bool) \Db::getInstance()->getValue(
+            'SELECT 1 FROM `' . _DB_PREFIX_ . 'category_product` cp INNER JOIN `' . _DB_PREFIX_ . 'category_group` cg ON cg.`id_category` = cp.`id_category`'
+            . ' WHERE cp.`id_product` = ' . (int) $product->id . ' AND cg.`id_group` = ' . (int) \Configuration::get('PS_GUEST_GROUP'),
+            false
+        );
     }
 
     /**
@@ -613,6 +642,19 @@ class PrestaShopAgentShop implements AgentShopInterface
             $customer->lastname = ExpressAddressNormalizer::PLACEHOLDER;
             $customer->update();
         }
+    }
+
+    /**
+     * The UCP address with the buyer's phone where it has none: the order's contact
+     * number and the payment's customer phone are read from the addresses.
+     */
+    private static function withPhone(array $ucp, string $phone): array
+    {
+        if ($phone !== '' && (string) ($ucp['phone_number'] ?? '') === '') {
+            $ucp['phone_number'] = $phone;
+        }
+
+        return $ucp;
     }
 
     /**

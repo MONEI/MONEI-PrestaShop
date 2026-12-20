@@ -506,6 +506,39 @@ class AgentRegistrationTest extends TestCase
         $this->assertTrue($this->registration->isRegistered('live'));
     }
 
+    public function testTurningSalesOffStillDisablesAModeMarkedByALateDisable(): void
+    {
+        // Bug caught: the newer live registration may have reached MONEI after the
+        // late disable, yet the mark reads it unregistered, so turning sales off
+        // sends no disable for live and its AgentShop stays on.
+        $this->responses = [
+            self::response(200, true),
+            self::response(200, true),
+            self::response(200),
+            function () {
+                $this->registration->saveToggle(true);
+                $this->setShopValue('MONEI_API_KEY', 'mk_live_new');
+                $this->registration->afterSwitch('live');
+
+                return self::response(200);
+            },
+            self::response(200, true),
+            self::response(200, true),
+            self::response(200),
+            self::response(200),
+        ];
+        $this->registration->saveToggle(true);
+        $this->registration->afterSwitch('live');
+        $this->registration->saveToggle(false);
+        $this->assertCount(6, $this->requests);
+
+        $this->registration->saveToggle(false);
+
+        $this->assertCount(8, $this->requests);
+        $this->assertPut(6, 'mk_test', false);
+        $this->assertPut(7, 'mk_live_new', false);
+    }
+
     public function testDisconnectCannotRestoreASecretFromALateEnableResponse(): void
     {
         // Bug caught: a disconnected shop keeps verifying agent calls.

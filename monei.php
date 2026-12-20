@@ -1498,7 +1498,7 @@ class Monei extends PaymentModule
                 $registration->modeChanged($registration->mode());
             }
 
-            // The field is rendered only while MONEI offers agent sales; a save without it changes nothing.
+            // The field is rendered only while MONEI offers agent sales or they are on; a save without it changes nothing.
             if (!Tools::getIsset('MONEI_AGENT_ENABLED')) {
                 return;
             }
@@ -2330,7 +2330,9 @@ class Monei extends PaymentModule
             ],
         ];
 
-        if ($this->agentRegistration(...$this->shopScope())->isAvailable()) {
+        $registration = $this->agentRegistration(...$this->shopScope());
+        // An outage must not take away the way to turn sales off.
+        if ($registration->isAvailable() || $registration->isEnabled()) {
             $form['form']['input'][] = [
                 'type' => 'switch',
                 'label' => $this->l('Sell through AI agents'),

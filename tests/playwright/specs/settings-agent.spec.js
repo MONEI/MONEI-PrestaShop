@@ -244,7 +244,9 @@ test.describe('settings: sell through AI agents', () => {
         ).toBe('0');
     });
 
-    test('availability "no" hides the toggle and the reconnect prompt', async ({ page }) => {
+    test('availability "no" hides the toggle and the reconnect prompt, unless sales are on', async ({
+        page,
+    }) => {
         // Bug caught: a merchant MONEI does not offer agent sales to is shown a
         // toggle that cannot work, or told to reconnect for it (v1.2 Registration 1).
         // A state MONEI refused with 401, which shows the prompt while agents are offered.
@@ -257,9 +259,17 @@ test.describe('settings: sell through AI agents', () => {
             await openModuleConfiguration(page, { shop: 1 });
             await expect(page.locator('input[name=MONEI_AGENT_ENABLED]')).toHaveCount(0);
             expect(await alerts(page)).not.toContain(RECONNECT);
+
+            // Bug caught: sales that are on cannot be turned off during an outage.
+            // A 401 state is not retried, so the load sends nothing to MONEI.
+            setShopValue('MONEI_AGENT_ENABLED', '1', 1);
+            await openModuleConfiguration(page, { shop: 1 });
+            await expect(page.locator('input[name=MONEI_AGENT_ENABLED]')).toHaveCount(2);
         } finally {
+            // Only shop 1's rows: afterAll disables shop 2 with its registration.
             mysql(
-                `DELETE FROM ps_configuration WHERE name IN ('MONEI_AGENT_AVAILABILITY', '${REGISTRATION}');`
+                "DELETE FROM ps_configuration WHERE name = 'MONEI_AGENT_AVAILABILITY';" +
+                    ` DELETE FROM ps_configuration WHERE name IN ('MONEI_AGENT_ENABLED', '${REGISTRATION}') AND id_shop = 1;`
             );
         }
     });

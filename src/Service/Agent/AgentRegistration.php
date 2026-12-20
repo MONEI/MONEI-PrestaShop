@@ -436,7 +436,8 @@ final class AgentRegistration
                     // A newer registration's final error stays, so it is not sent again.
                     if ($isOwnState || !isset($marked['httpStatus']) || self::isRetryableStatus($marked['httpStatus'])) {
                         unset($marked['pending'], $marked['httpStatus'], $marked['generation']);
-                        $this->saveState($name, ['enabled' => false] + $marked);
+                        // The newer registration may also have reached MONEI after the disable.
+                        $this->saveState($name, ['enabled' => false, 'mayBeRegistered' => true] + $marked);
                     }
 
                     return 'superseded';
