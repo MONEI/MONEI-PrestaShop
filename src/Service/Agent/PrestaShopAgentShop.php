@@ -505,12 +505,17 @@ class PrestaShopAgentShop implements AgentShopInterface
         $fields = AgentAddress::fromUcp($ucp);
         $normalized = ExpressAddressNormalizer::normalize($fields);
         $iso = $normalized['countryIso'];
+        $fallbackState = null;
         if ($iso === '') {
             $isVirtual = $cart->hasProducts() && $cart->isVirtualCart();
             if (!$isOrder || !$isVirtual) {
                 return 0;
             }
-            $iso = (string) \Country::getIsoById((int) \Configuration::get('PS_COUNTRY_DEFAULT'));
+            $idDefault = (int) \Configuration::get('PS_COUNTRY_DEFAULT');
+            $iso = (string) \Country::getIsoById($idDefault);
+            // The state core's Address::initialize() priced the address-free quote
+            // with, so the order total matches it, also where the country has states.
+            $fallbackState = $idDefault === (int) \Configuration::get('PS_SHOP_COUNTRY_ID') ? (int) \Configuration::get('PS_SHOP_STATE_ID') : 0;
         }
 
         $idCountry = (int) \Country::getByIso($iso);
@@ -519,7 +524,9 @@ class PrestaShopAgentShop implements AgentShopInterface
         }
         $country = new \Country($idCountry);
         $idState = 0;
-        if (\Country::containsStates($idCountry)) {
+        if ($fallbackState !== null) {
+            $idState = $fallbackState;
+        } elseif (\Country::containsStates($idCountry)) {
             if ($normalized['state'] === '') {
                 return 0;
             }

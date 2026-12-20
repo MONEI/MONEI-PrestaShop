@@ -930,9 +930,9 @@ test.describe('agent seller: quote and order routes', () => {
         test('unsellable products are not_found and left out of lines', async ({ request }) => {
             // Bug caught: an agent buys what the shop does not sell, or a line is
             // sent with quantity 0.
-            const flags = mysql(
-                'SELECT id_product, active, visibility, available_for_order FROM ps_product_shop WHERE id_product IN (7, 8, 15);'
-            );
+            const products = 'id_product IN (7, 8, 15)';
+            const product = snapshotRows('product', products);
+            const productShops = snapshotRows('product_shop', products);
             try {
                 mysql(
                     `UPDATE ps_product SET active = 0 WHERE id_product = 7; UPDATE ps_product_shop SET active = 0 WHERE id_product = 7;` +
@@ -960,13 +960,8 @@ test.describe('agent seller: quote and order routes', () => {
                     }))
                 );
             } finally {
-                for (const row of flags.split('\n')) {
-                    const [id, active, visibility, available] = row.split('\t');
-                    const set = `active = ${active}, visibility = '${visibility}', available_for_order = ${available}`;
-                    mysql(
-                        `UPDATE ps_product SET ${set} WHERE id_product = ${id}; UPDATE ps_product_shop SET ${set} WHERE id_product = ${id};`
-                    );
-                }
+                restoreRows('product', products, product);
+                restoreRows('product_shop', products, productShops);
             }
         });
 
@@ -1534,6 +1529,37 @@ test.describe('agent seller: quote and order routes', () => {
                 )
             ).toBe('2');
         });
+    });
+
+    test('a virtual order with no address reaches the create when the default country has states', async ({
+        request,
+    }) => {
+        // Bug caught: the fallback address of an address-free virtual order takes the
+        // default country and no state, the country needs one, no address is saved,
+        // and every order of a quoted cart answers an error.
+        const rows = snapshotConfig(['PS_COUNTRY_DEFAULT']);
+        const us = mysql("SELECT id_country FROM ps_country WHERE iso_code = 'US';");
+        setShopConfig(1, 'PS_COUNTRY_DEFAULT', us);
+        try {
+            const id = newCheckoutId();
+            const { quote, order } = await quoteAndOrder(request, {
+                id,
+                lines: [{ id: '12', quantity: 1 }],
+            });
+            expect(quote.messages).toEqual([]);
+            expect(quote.totals.total).toBe(900);
+            // The reservation stores the create amount before MONEI answers (Bizum
+            // refuses a US buyer, so the order itself is create_failed).
+            expect(order.body.error, JSON.stringify(order.body)).not.toBe('total_changed');
+            expect(attemptRows(id)).toMatch(/^1\t900\tEUR\t/);
+            expect(
+                mysql(
+                    `SELECT a.id_country, a.id_state FROM ps_address a JOIN ps_cart c ON c.id_address_delivery = a.id_address WHERE c.id_cart = ${Number(checkoutRow(id).idCart)};`
+                )
+            ).toBe(`${us}\t0`);
+        } finally {
+            restoreConfig(['PS_COUNTRY_DEFAULT'], rows);
+        }
     });
 
     test.describe('agent callbacks (Task 7)', () => {

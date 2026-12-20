@@ -427,7 +427,7 @@ Executed after successfully creating or updating an order. This hook allows you 
 
 **Parameters:**
 - `order` (Order) - The PrestaShop order object
-- `payment` (stdClass) - The MONEI payment object containing metadata
+- `payment` (Monei\Model\Payment) - The MONEI payment; `getMetadata()` returns its metadata, or null
 - `cart` (Cart) - The shopping cart object
 - `customer` (Customer) - The customer object
 
@@ -440,10 +440,11 @@ public function hookActionMoneiAfterOrderCreate($params)
     $payment = $params['payment'];
     $cart = $params['cart'];
     $customer = $params['customer'];
+    $metadata = (array) $payment->getMetadata();
 
     // Retrieve preserved data from metadata
-    if (isset($payment->metadata->tutor_id)) {
-        $tutorId = $payment->metadata->tutor_id;
+    if (isset($metadata['tutor_id'])) {
+        $tutorId = $metadata['tutor_id'];
 
         // Restore cookie
         setcookie('tutor_id', $tutorId, time() + 3600 * 24 * 30, '/');
@@ -456,12 +457,12 @@ public function hookActionMoneiAfterOrderCreate($params)
     }
 
     // Retrieve tracking information
-    if (isset($payment->metadata->utm_source)) {
+    if (isset($metadata['utm_source'])) {
         // Save marketing attribution
         Db::getInstance()->insert('order_attribution', [
             'id_order' => (int)$order->id,
-            'utm_source' => pSQL($payment->metadata->utm_source),
-            'utm_campaign' => pSQL($payment->metadata->utm_campaign),
+            'utm_source' => pSQL($metadata['utm_source']),
+            'utm_campaign' => pSQL($metadata['utm_campaign']),
         ]);
     }
 }
