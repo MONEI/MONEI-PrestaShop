@@ -891,45 +891,21 @@ test.describe('agent seller: quote and order routes', () => {
 
     test('shop 2 refuses a checkout id of shop 1 and leaves it as it was', async ({ request }) => {
         // Bug caught: a request signed for shop 2 with a known checkout id of shop 1
-        // replays shop 1's payment, or rewrites or charges its carts.
+        // replays shop 1's payment. AgentOrderTest covers the other cases.
         const id = newCheckoutId();
         const args = { id, address: MADRID, selected: CARRIER };
         const { idCart, paymentId, total } = await createAttempt(request, args);
-        const { idQuoteCart } = checkoutRow(id);
-        const before = [
-            checkoutRow(id),
-            attemptRows(id),
-            cartLines(idCart),
-            cartLines(idQuoteCart),
-        ];
+        const before = [checkoutRow(id), attemptRows(id), cartLines(idCart)];
 
-        const atShop2 = (type, body) => post(request, type, body, { shopPath: '/shop2' });
-        const refused = { status: 400, body: { error: 'request' } };
-        for (const attempt of [1, 2]) {
-            expect(
-                await answer(
-                    await atShop2(
-                        'order',
-                        orderBody({ ...args, shop: 2, attempt, expectedTotal: total })
-                    )
-                )
-            ).toEqual(refused);
-        }
-        expect(
-            await answer(
-                await atShop2(
-                    'quote',
-                    quoteBody({ ...args, shop: 2, lines: [{ id: '7', quantity: 3 }] })
-                )
-            )
-        ).toEqual(refused);
+        const foreign = await post(
+            request,
+            'order',
+            orderBody({ ...args, shop: 2, expectedTotal: total }),
+            { shopPath: '/shop2' }
+        );
+        expect(await answer(foreign)).toEqual({ status: 400, body: { error: 'request' } });
 
-        expect([
-            checkoutRow(id),
-            attemptRows(id),
-            cartLines(idCart),
-            cartLines(idQuoteCart),
-        ]).toEqual(before);
+        expect([checkoutRow(id), attemptRows(id), cartLines(idCart)]).toEqual(before);
         expect((await orderCall(request, args, 1, total)).body.paymentId).toBe(paymentId);
     });
 

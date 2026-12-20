@@ -372,6 +372,8 @@ Known limits:
 - In a multistore install, a change of the MONEI keys (connect, manual keys or
   Disconnect) in the context of a shop group or of all shops does not update the
   agent registrations of the shops. Change the keys in the context of each shop.
+  If you changed them at group or all-shops level, connect again in the context
+  of each shop that sells through AI agents.
 
 ## Developer Hooks
 
