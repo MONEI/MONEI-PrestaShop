@@ -39,6 +39,8 @@ class MoneiService
     /** @var CustomerService|null */
     private $customerService;
     private $lastError;
+    /** @var bool */
+    private $isLastCreateRefused = false;
 
     /**
      * Static cache of payment methods to avoid repeated API calls within a single request
@@ -591,6 +593,8 @@ class MoneiService
     {
         $built = $this->buildPaymentRequest($cart, $tokenizeCard, $cardTokenId, $paymentMethod);
 
+        $this->isLastCreateRefused = false;
+
         try {
             $moneiPaymentResponse = $this->sendPaymentRequest($built);
 
@@ -599,6 +603,10 @@ class MoneiService
             return $moneiPaymentResponse;
         } catch (\Exception $ex) {
             $errorMessage = $this->extractErrorMessage($ex);
+            // Only a MONEI 4xx says no payment exists. A timeout, or a row save
+            // that failed after MONEI created the payment, does not.
+            $this->isLastCreateRefused = $ex instanceof \Monei\ApiException
+                && $ex->getCode() >= 400 && $ex->getCode() < 500;
 
             \Monei::logError('[MONEI] Payment creation failed [cart_id=' . $cart->id
                 . ', order_id=' . $built['request']->getOrderId()
@@ -1044,5 +1052,15 @@ class MoneiService
     public function getLastError()
     {
         return $this->lastError;
+    }
+
+    /**
+     * Whether MONEI refused the last createMoneiPayment, so no payment exists.
+     *
+     * @return bool
+     */
+    public function isLastCreateRefused()
+    {
+        return $this->isLastCreateRefused;
     }
 }
