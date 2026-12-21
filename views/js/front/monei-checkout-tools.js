@@ -131,14 +131,41 @@
      * @return {Promise<Object>} Amounts, methods and test mode of the session cart
      */
     const fetchCheckoutData = async (endpoint) => {
-        const response = await fetch(endpoint, {
-            credentials: 'same-origin',
-            headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) {
-            throw new Error(`The store answered ${response.status}.`);
+        // Until the body is read: a stalled body would hold the summary too.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), SETTLE_TIMEOUT_MS);
+        try {
+            const response = await fetch(endpoint, {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+                signal: controller.signal,
+            });
+            if (!response.ok) {
+                throw new Error(`The store answered ${response.status}.`);
+            }
+            return await response.json();
+        } catch (error) {
+            throw controller.signal.aborted ? new Error(RECALCULATING_MESSAGE) : error;
+        } finally {
+            clearTimeout(timer);
         }
-        return response.json();
+    };
+
+    const findOptionRadio = (method) =>
+        document.querySelector(
+            `${OPTION}[data-module-name="${MONEI_OPTION_PREFIX}${CSS.escape(method)}"]`
+        );
+
+    /**
+     * Whether payment.js hid the option because this browser cannot pay with it
+     * (Apple Pay without a usable Apple Pay). It hides the option's container, so
+     * a theme that hides only the radio still counts as shown.
+     * @param {HTMLElement} radio - The option's radio
+     * @return {boolean} Hidden for this browser
+     */
+    const isOptionHidden = (radio) => {
+        const container = radio.closest('.payment-option, .payment__option');
+        return Boolean(container) && getComputedStyle(container).display === 'none';
     };
 
     /**
@@ -347,7 +374,10 @@
                     amountShipping: data.amountShipping,
                     amountTax: data.amountTax,
                     lineItems: data.lineItems,
-                    paymentMethods: data.paymentMethods,
+                    paymentMethods: data.paymentMethods.filter(({ method }) => {
+                        const radio = findOptionRadio(method);
+                        return !radio || !isOptionHidden(radio);
+                    }),
                     selectedPaymentMethod: selected.method,
                     isSavedCardSelected: selected.isSavedCard,
                     testMode: data.testMode,
@@ -358,10 +388,8 @@
                 if (isMoneiBusy() || deliveryUpdates.isPending()) {
                     return { error: BUSY_MESSAGE };
                 }
-                const radio = document.querySelector(
-                    `${OPTION}[data-module-name="${MONEI_OPTION_PREFIX}${CSS.escape(method)}"]`
-                );
-                if (!radio) {
+                const radio = findOptionRadio(method);
+                if (!radio || isOptionHidden(radio)) {
                     return { error: NOT_SHOWN_MESSAGE };
                 }
                 // A click, as the buyer: PrestaShop shows the option's form on its change event.
