@@ -1,6 +1,8 @@
 const { defineConfig, devices } = require('@playwright/test');
 const { baseUrl } = require('./utils/env');
 
+const WEBMCP_SPECS = /[\\/]webmcp-[^\\/]*\.spec\.js$/;
+
 /**
  * Playwright config for the MONEI PrestaShop E2E suite.
  *
@@ -47,13 +49,30 @@ module.exports = defineConfig({
         video: 'retain-on-failure',
     },
     projects: [
-        { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+        {
+            name: 'chromium',
+            use: { ...devices['Desktop Chrome'] },
+            testIgnore: WEBMCP_SPECS,
+        },
         // Rendering only. Payment journeys on a phone emulation would double a
         // 7-minute run for no extra coverage of the module's own code.
         {
             name: 'mobile',
             use: { ...devices['Pixel 5'] },
             testMatch: /payment-methods-rendering\.spec\.js/,
+        },
+        // The MONEI checkout tools for browser agents (WebMCP), conformance with
+        // docs/checkout-tools-contract.md in MONEI/monei-js. The flag turns on
+        // `document.modelContext`, which Chromium 159 and later carry.
+        {
+            name: 'webmcp',
+            use: {
+                ...devices['Desktop Chrome'],
+                launchOptions: { args: ['--enable-experimental-web-platform-features'] },
+            },
+            testMatch: WEBMCP_SPECS,
+            // A conformance failure is real; the specs talk to localhost.
+            retries: 0,
         },
     ],
 });
