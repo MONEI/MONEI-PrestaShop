@@ -347,17 +347,28 @@ class MoneiService
 
         $totalPrice = $cartSummaryDetails['total_price_without_tax'] + $cartSummaryDetails['total_tax'];
 
+        return $withoutFormatting ? $this->roundToCurrency($totalPrice, $currencyId) : $this->toMoneiAmount($totalPrice, $currencyId);
+    }
+
+    /**
+     * An amount in the currency's major unit, as the integer MONEI takes. The same
+     * conversion as the cart total that createMoneiPayment sends.
+     */
+    public function toMoneiAmount(float $amount, int $currencyId): int
+    {
+        return (int) number_format($this->roundToCurrency($amount, $currencyId), 2, '', '');
+    }
+
+    private function roundToCurrency(float $amount, int $currencyId): float
+    {
         $currency = new \Currency($currencyId);
         if (!\Validate::isLoadedObject($currency)) {
             throw new MoneiException('Invalid currency ID provided', MoneiException::INVALID_CURRENCY_ID_PROVIDED);
         }
 
         $decimals = is_array($currency) ? (int) $currency['decimals'] : (int) $currency->decimals;
-        $precisionMultiplier = $decimals * 2;
 
-        $totalPriceRounded = \Tools::ps_round($totalPrice, $precisionMultiplier);
-
-        return $withoutFormatting ? $totalPriceRounded : (int) number_format($totalPriceRounded, 2, '', '');
+        return (float) \Tools::ps_round($amount, $decimals * 2);
     }
 
     public function getCustomerData(\Customer $customer, int $cartAddressInvoiceId, $returnMoneiCustomerObject = false)
