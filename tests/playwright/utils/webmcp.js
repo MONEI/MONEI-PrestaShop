@@ -113,13 +113,15 @@ const addStoreFixture = () => {
     );
 
     // Bank wire as the method that is not MONEI. The seed offers only MONEI in Spain.
-    mysql(
-        'INSERT IGNORE INTO ps_module_country (id_module, id_shop, id_country) ' +
-            "SELECT m.id_module, 1, c.id_country FROM ps_module m JOIN ps_country c ON c.iso_code = 'ES' " +
-            "WHERE m.name = 'ps_wirepayment';"
-    );
+    // ROW_COUNT() is 0 when the store already allowed it, so teardown keeps that row.
+    const hasAddedWireCountry =
+        mysql(
+            'INSERT IGNORE INTO ps_module_country (id_module, id_shop, id_country) ' +
+                "SELECT m.id_module, 1, c.id_country FROM ps_module m JOIN ps_country c ON c.iso_code = 'ES' " +
+                "WHERE m.name = 'ps_wirepayment'; SELECT ROW_COUNT();"
+        ) === '1';
 
-    return { ...ids, configTable };
+    return { ...ids, configTable, hasAddedWireCountry };
 };
 
 /**
@@ -133,10 +135,13 @@ const removeStoreFixture = (fixture) => {
     }
     const carrierIds = fixture.carrierIds.map(Number).join(',');
     try {
-        mysql(
-            'DELETE mc FROM ps_module_country mc JOIN ps_module m ON m.id_module = mc.id_module ' +
-                "JOIN ps_country c ON c.id_country = mc.id_country WHERE m.name = 'ps_wirepayment' AND c.iso_code = 'ES';"
-        );
+        if (fixture.hasAddedWireCountry) {
+            mysql(
+                'DELETE mc FROM ps_module_country mc JOIN ps_module m ON m.id_module = mc.id_module ' +
+                    'JOIN ps_country c ON c.id_country = mc.id_country ' +
+                    "WHERE m.name = 'ps_wirepayment' AND c.iso_code = 'ES' AND mc.id_shop = 1;"
+            );
+        }
         // Rows, not Carrier::delete: it needs the Symfony kernel, and the back office
         // only marks a used carrier deleted. No order uses these carriers.
         mysql(
