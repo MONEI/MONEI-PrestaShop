@@ -10,9 +10,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
+# Before the copy: an old archive inside the checkout must not ship in the new one.
+rm -f "$out"
 mkdir "$stage/monei"
 cp -R "$root/." "$stage/monei/"
-rm -f "$out"
 cd "$stage"
 
 # ⚠️ Every pattern is anchored with the monei/ prefix. Paths inside the

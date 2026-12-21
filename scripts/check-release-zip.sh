@@ -41,12 +41,11 @@ if [ -n "$forbidden" ]; then
 fi
 
 php_version=$(php -r 'echo PHP_VERSION;')
-# Only parse errors fail: newer PHP also prints deprecation notices for vendor code.
-lint_errors=$(find "$module" -name '*.php' -print0 \
-    | xargs -0 -n1 -P4 php -l 2>&1 | grep -E 'Parse error|Fatal error|Errors parsing' || true)
-if [ -n "$lint_errors" ]; then
-    problem "PHP $php_version cannot parse files in the archive:"
-    echo "$lint_errors"
+# php -l exits non-zero for any file it cannot check, and xargs then fails. Its
+# deprecation notices for vendor code exit 0, so they do not fail the gate.
+if ! lint_output=$(find "$module" -name '*.php' -print0 | xargs -0 -n1 -P4 php -l 2>&1); then
+    problem "PHP $php_version cannot check files in the archive:"
+    echo "$lint_output" | grep -v -E '^No syntax errors detected|Deprecated:'
 fi
 
 if [ -n "$expected_version" ]; then
