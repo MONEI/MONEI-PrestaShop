@@ -72,10 +72,15 @@ const chooseCarrier = async (page, carrierId) => {
     // The step is in the HTML before the theme scripts bind the carrier change,
     // most of all with "Combine, Compress and Cache" on.
     await page.waitForLoadState('load');
+    const carrier = page.locator(`[name^="delivery_option"][value="${carrierId},"]`);
+    // A carrier the store already selected sends no update.
+    if (await carrier.isChecked()) {
+        return;
+    }
     const saved = page.waitForResponse((response) =>
         response.url().includes('action=selectDeliveryOption')
     );
-    await page.locator(`[name^="delivery_option"][value="${carrierId},"]`).check({ force: true });
+    await carrier.check({ force: true });
     await saved;
 };
 
@@ -221,6 +226,41 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         expect(findMethod(redirectSummary, 'paypal').flow).toBe('redirect');
     });
 
+    test.describe('Safari that cannot pay with Apple Pay', () => {
+        test.use({
+            userAgent:
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+        });
+
+        // Bug: the summary offers the Apple Pay option that payment.js hid, and
+        // the select ticks its hidden radio, so the buyer sees no Apple Pay button.
+        test('summary and select skip a hidden Apple Pay option', async ({ page }) => {
+            const keys = ['MONEI_ALLOW_APPLE'];
+            const table = snapshotConfig(keys);
+            try {
+                setConfig('MONEI_ALLOW_APPLE', '1');
+                await openPaymentStep(page);
+                // The store offered it (Safari user agent); Chromium has no Apple Pay.
+                const applePay = page.locator(
+                    'input[name="payment-option"][data-module-name="monei-applePay"]'
+                );
+                await expect(applePay).toHaveCount(1);
+
+                const methods = (await readSummary(page)).paymentMethods.map(
+                    ({ method }) => method
+                );
+                expect(methods).toContain('card');
+                expect(methods).not.toContain('applePay');
+                expect(
+                    await callTool(page, 'monei_select_payment_method', { method: 'applePay' })
+                ).toHaveProperty('error');
+                await expect(applePay).not.toBeChecked();
+            } finally {
+                restoreConfig(keys, table);
+            }
+        });
+    });
+
     // Bug: an untouched empty field of the payment step is not reported, so the
     // agent submits and the store refuses it.
     test('place_order with an untouched empty required field returns not_ready', async ({
@@ -304,6 +344,21 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         expect((await callTool(page, 'monei_place_order')).status).toBe('submitted');
         expect(createRequests).toHaveLength(2);
         await confirmRequest;
+    });
+
+    // Bug: a real MONEI refusal of the create reads as `unknown` (the store
+    // answers 502), so the agent stops although no payment exists. The fake key
+    // is what MONEI refuses here.
+    test('place_order when MONEI refuses the create returns submitted', async ({ page }) => {
+        test.skip(!HAS_FAKE_KEY, 'Needs a key that MONEI refuses (MONEI_E2E_FAKE_KEY=1).');
+        await openPaymentStep(page);
+        await fillEmbeddedCard(page);
+        const created = page.waitForResponse((response) =>
+            isCreatePaymentUrl(new URL(response.url()))
+        );
+
+        expect((await callTool(page, 'monei_place_order')).status).toBe(STORE_REFUSAL_STATUS);
+        expect((await created).status()).toBe(400);
     });
 
     // Bug: a createPayment answer that does not say what happened reads as
