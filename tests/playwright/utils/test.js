@@ -1,3 +1,4 @@
+const fs = require('fs');
 const base = require('@playwright/test');
 const { baseUrl, isNgrok } = require('./env');
 const { psEval } = require('./ps-cli');
@@ -21,16 +22,38 @@ const isDevApi = () => {
 };
 
 /**
- * Serve the dev build of monei.js when the store uses the dev API.
+ * Serve the monei.js the store must run with.
+ *
+ * `MONEI_JS_LOCAL` set: the local build in that file, for a monei.js change that
+ * is not on js.monei.com yet. Point it at the build that matches the store's API:
+ * `STAGE=dev` for a dev-API store, the production build otherwise
+ * (`vp run -F @monei-js/components build` in monei-js, then
+ * `packages/components/dist/monei.umd.production.min.js`). Unset: the released
+ * build, as below.
  *
  * ⚠️ The module always loads the prod build from js.monei.com, which confirms
  * payments on api.monei.com. A payment created on the dev API does not exist there,
- * so the card form sits still after "Pay" and the spec waits out its timeout. A
- * route registered later, such as a spec's own monei.js stub, still wins.
+ * so the card form sits still after "Pay" and the spec waits out its timeout. On a
+ * dev-API store the dev build is served instead. A route registered later, such
+ * as a spec's own monei.js stub, still wins.
  *
  * @param {import('@playwright/test').Page} page - Page
  */
 const useDevMoneiJs = async (page) => {
+    const localFile = (process.env.MONEI_JS_LOCAL || '').trim();
+
+    if (localFile) {
+        if (!fs.existsSync(localFile)) {
+            throw new Error(`MONEI_JS_LOCAL names no file: ${localFile}`);
+        }
+
+        await page.route('https://js.monei.com/v3/monei.js*', (route) =>
+            route.fulfill({ path: localFile, contentType: 'application/javascript' })
+        );
+
+        return;
+    }
+
     if (!isDevApi()) {
         return;
     }

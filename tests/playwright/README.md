@@ -67,6 +67,20 @@ without one.
 `beforeAll` fails, not skips, when a shop lacks its key or is already
 registered; it then leaves every registration as it is.
 
+## WebMCP checkout tools specs
+
+`webmcp-checkout-tools.spec.js` runs only in the `webmcp` project, which starts
+Chromium with `--enable-experimental-web-platform-features`:
+
+```bash
+npx playwright test --config tests/playwright/playwright.config.js --project webmcp
+```
+
+It uses the released monei.js. Set `MONEI_JS_LOCAL` to a monei.js build file to
+test a change that is not released yet. Set `MONEI_E2E_FAKE_KEY=1` when the store
+has a key that MONEI refuses: the one row that opens the MONEI payment page then
+skips.
+
 ## 3D Secure needs a public HTTPS store
 
 Card journeys cannot complete against `http://localhost:8000`. 3DS sends the

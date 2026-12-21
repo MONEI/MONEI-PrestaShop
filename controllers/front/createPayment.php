@@ -52,9 +52,12 @@ class MoneiCreatePaymentModuleFrontController extends ModuleFrontController
                 echo json_encode(['moneiPaymentId' => $paymentId]);
             } else {
                 // Payment creation returned false - check for specific error
-                $lastError = Monei::getService('service.monei')->getLastError();
+                $moneiService = Monei::getService('service.monei');
+                $lastError = $moneiService->getLastError();
                 header('Content-Type: application/json');
-                http_response_code(400);
+                // 400 only when MONEI refused: the browser then knows no payment
+                // exists. Otherwise MONEI may have created it.
+                http_response_code($moneiService->isLastCreateRefused() ? 400 : 502);
                 echo json_encode([
                     'error' => 'Payment creation failed',
                     'message' => $lastError ?: 'Unknown error',

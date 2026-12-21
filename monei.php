@@ -129,6 +129,9 @@ class Monei extends PaymentModule
         Configuration::updateValue('MONEI_EXPRESS_ENABLED', false);
         Configuration::updateValue('MONEI_EXPRESS_LOCATIONS', 'product,cart');
         Configuration::updateValue('MONEI_EXPRESS_METHODS', 'applePay,googlePay,paypal');
+        // WebMCP tools for browser agents. On by default; isWebMcpEnabled() also
+        // reads a shop that upgraded without this row as on.
+        Configuration::updateValue('MONEI_WEBMCP_ENABLED', true);
         // Order states that trigger an automatic capture of a pre-authorization.
         // Empty means automatic capture is off.
         Configuration::updateValue('MONEI_CAPTURE_STATUS', '');
@@ -727,6 +730,7 @@ class Monei extends PaymentModule
         Configuration::deleteByName('MONEI_EXPRESS_ENABLED');
         Configuration::deleteByName('MONEI_EXPRESS_LOCATIONS');
         Configuration::deleteByName('MONEI_EXPRESS_METHODS');
+        Configuration::deleteByName('MONEI_WEBMCP_ENABLED');
         // ⚠️ Holds order state ids, which are per install. Uninstalling deletes
         // the MONEI states and a reinstall reissues their ids, so a value kept
         // across that cycle would point at unrelated states.
@@ -2029,6 +2033,7 @@ class Monei extends PaymentModule
             'MONEI_TEST_ACCOUNT_ID' => Configuration::get('MONEI_TEST_ACCOUNT_ID', ''),
             'MONEI_TEST_API_KEY' => Configuration::get('MONEI_TEST_API_KEY', ''),
             'MONEI_PAYMENT_ACTION' => Configuration::get('MONEI_PAYMENT_ACTION', 'sale'),
+            'MONEI_WEBMCP_ENABLED' => (int) $this->isWebMcpEnabled(),
         ];
     }
 
@@ -2310,6 +2315,25 @@ class Monei extends PaymentModule
                         'name' => 'MONEI_SHOW_LOGO',
                         'is_bool' => true,
                         'desc' => $this->l('Shows the MONEI logo on the checkout step.'),
+                        'values' => [
+                            [
+                                'id' => 'active_on',
+                                'value' => true,
+                                'label' => $this->l('Enabled'),
+                            ],
+                            [
+                                'id' => 'active_off',
+                                'value' => false,
+                                'label' => $this->l('Disabled'),
+                            ],
+                        ],
+                    ],
+                    [
+                        'type' => 'switch',
+                        'label' => $this->l('WebMCP for browser agents'),
+                        'name' => 'MONEI_WEBMCP_ENABLED',
+                        'is_bool' => true,
+                        'desc' => $this->l('Browser agents (WebMCP) can read the checkout, select a MONEI payment method and place the order. The buyer still confirms wallets and saved cards.'),
                         'values' => [
                             [
                                 'id' => 'active_on',
@@ -3672,6 +3696,70 @@ class Monei extends PaymentModule
         return $pageName === 'order' ? 'checkout' : $pageName;
     }
 
+    /**
+     * Whether browser agents get the MONEI WebMCP tools. A shop that upgraded has
+     * no row yet, which reads as on, the default.
+     *
+     * @return bool
+     */
+    public function isWebMcpEnabled()
+    {
+        $value = Configuration::get('MONEI_WEBMCP_ENABLED');
+
+        return $value === false || (bool) $value;
+    }
+
+    /**
+     * WebMCP on a page that loads the SDK: the opt-out, or the checkout tools.
+     *
+     * ⚠️ The opt-out is a deferred local file at priority 51: after the SDK (50),
+     * before payment.js (90) and express.js (95), so disableWebMCP() runs before any
+     * MONEI component renders. "Combine, Compress and Cache" bundles only local
+     * files without defer, so it cannot move the opt-out ahead of the SDK.
+     *
+     * @param string $pageName checkout, product or cart
+     */
+    private function registerWebMcpAssets($pageName)
+    {
+        if (!$this->isWebMcpEnabled()) {
+            $this->context->controller->registerJavascript(
+                'module-' . $this->name . '-webmcp-off',
+                'modules/' . $this->name . '/views/js/front/monei-webmcp-off.js',
+                [
+                    // Cache-bust on release so an upgraded merchant never gets stale assets.
+                    'version' => $this->version,
+                    'priority' => 51,
+                    'attributes' => 'defer',
+                    'position' => 'bottom',
+                ]
+            );
+
+            return;
+        }
+
+        if ($pageName !== 'checkout' || !Validate::isLoadedObject($this->context->cart) || !$this->isMoneiAvailable($this->context->cart)) {
+            return;
+        }
+
+        $this->context->controller->registerJavascript(
+            'module-' . $this->name . '-checkout-tools',
+            'modules/' . $this->name . '/views/js/front/monei-checkout-tools.js',
+            [
+                // Cache-bust on release so an upgraded merchant never gets stale assets.
+                'version' => $this->version,
+                'priority' => 95,
+                'attributes' => 'defer',
+                'position' => 'bottom',
+            ]
+        );
+
+        Media::addJsDef([
+            'moneiCheckoutTools' => [
+                'endpoint' => $this->context->link->getModuleLink($this->name, 'checkouttools'),
+            ],
+        ]);
+    }
+
     public function hookActionFrontControllerSetMedia()
     {
         if (!property_exists($this->context->controller, 'page_name')) {
@@ -3685,6 +3773,7 @@ class Monei extends PaymentModule
         // actually switched express on. Nothing is added to those pages otherwise.
         if (in_array($pageName, ['product', 'cart'], true) && $this->isExpressEnabledFor($pageName)) {
             $this->registerExpressAssets();
+            $this->registerWebMcpAssets($pageName);
 
             return;
         }
@@ -3728,6 +3817,8 @@ class Monei extends PaymentModule
                     'position' => 'bottom',
                 ]
             );
+
+            $this->registerWebMcpAssets($pageName);
 
             $this->context->controller->registerStylesheet(
                 'module-' . $this->name . '-checkout-page',

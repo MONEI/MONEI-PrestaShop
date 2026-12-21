@@ -4,6 +4,7 @@ namespace PsMonei\Service\Agent;
 
 use Monei\ApiException;
 use PsMonei\Exception\MoneiException;
+use PsMonei\Service\Monei\CreateRefusal;
 use PsMonei\Service\Order\PaidOrderGuard;
 
 /**
@@ -557,7 +558,7 @@ final class AgentOrder
     private static function createError(ApiException $e, string $orderRef): array
     {
         $status = (int) $e->getCode();
-        if ($status < 400 || $status === 408 || $status >= 500) {
+        if (!CreateRefusal::isRefusedStatus($status)) {
             return self::refusal('unknown', $orderRef);
         }
 
