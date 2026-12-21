@@ -7,7 +7,8 @@ const { mysql, psEval, restoreConfig, snapshotConfig } = require('./ps-cli');
  * The fixture adds a 19.99 product taxed at 21 % in Spain and two carriers at
  * 5.00 and 9.00 (taxed the same), so each amount of the summary has a literal
  * that can be worked out by hand. Every row it adds is removed after, and every
- * setting a spec may change is saved first and put back after.
+ * setting a spec may change is saved first and put back after. The guest carts
+ * and customers of each checkout stay, as in every spec of the suite.
  */
 
 /**
@@ -130,23 +131,38 @@ const removeStoreFixture = (fixture) => {
     if (!fixture) {
         return;
     }
-    mysql(
-        'DELETE mc FROM ps_module_country mc JOIN ps_module m ON m.id_module = mc.id_module ' +
-            "JOIN ps_country c ON c.id_country = mc.id_country WHERE m.name = 'ps_wirepayment' AND c.iso_code = 'ES';"
-    );
-    psEval(`
-        Context::getContext()->employee = new Employee(1);
-        (new Product(${Number(fixture.productId)}))->delete();
-        // As the back office deletes a carrier: Carrier::delete needs the Symfony kernel.
-        foreach (${JSON.stringify(fixture.carrierIds)} as $id) {
-            $carrier = new Carrier((int) $id);
-            $carrier->deleted = 1;
-            $carrier->update();
-        }
-        (new TaxRulesGroup(${Number(fixture.taxRulesGroupId)}))->delete();
-        (new Tax(${Number(fixture.taxId)}))->delete();
-    `);
-    restoreConfig(CONFIG_KEYS, fixture.configTable);
+    const carrierIds = fixture.carrierIds.map(Number).join(',');
+    try {
+        mysql(
+            'DELETE mc FROM ps_module_country mc JOIN ps_module m ON m.id_module = mc.id_module ' +
+                "JOIN ps_country c ON c.id_country = mc.id_country WHERE m.name = 'ps_wirepayment' AND c.iso_code = 'ES';"
+        );
+        // Rows, not Carrier::delete: it needs the Symfony kernel, and the back office
+        // only marks a used carrier deleted. No order uses these carriers.
+        mysql(
+            [
+                'ps_carrier_group',
+                'ps_carrier_lang',
+                'ps_carrier_shop',
+                'ps_carrier_tax_rules_group_shop',
+                'ps_carrier_zone',
+                'ps_delivery',
+                'ps_range_price',
+                'ps_range_weight',
+                'ps_carrier',
+            ]
+                .map((table) => `DELETE FROM ${table} WHERE id_carrier IN (${carrierIds});`)
+                .join(' ') + ` DELETE FROM ps_module_carrier WHERE id_reference IN (${carrierIds});`
+        );
+        psEval(`
+            Context::getContext()->employee = new Employee(1);
+            (new Product(${Number(fixture.productId)}))->delete();
+            (new TaxRulesGroup(${Number(fixture.taxRulesGroupId)}))->delete();
+            (new Tax(${Number(fixture.taxId)}))->delete();
+        `);
+    } finally {
+        restoreConfig(CONFIG_KEYS, fixture.configTable);
+    }
 };
 
 /**
@@ -223,6 +239,37 @@ const keepCheckoutAdapter = (page) =>
     });
 
 /**
+ * Record, in `window.moneiCalls`, the order in which the page calls these
+ * monei.js exports. Call it before the first navigation.
+ *
+ * @param {import('@playwright/test').Page} page  - Page under test
+ * @param {string[]}                        names - Export names, e.g. disableWebMCP
+ */
+const recordMoneiCalls = (page, names) =>
+    page.addInitScript((recorded) => {
+        window.moneiCalls = [];
+        let monei;
+        Object.defineProperty(window, 'monei', {
+            configurable: true,
+            get: () => monei,
+            set: (value) => {
+                monei = new Proxy(value, {
+                    get: (target, name) => {
+                        const exported = target[name];
+                        if (!recorded.includes(name) || typeof exported !== 'function') {
+                            return exported;
+                        }
+                        return (...args) => {
+                            window.moneiCalls.push(name);
+                            return exported.apply(target, args);
+                        };
+                    },
+                });
+            },
+        });
+    }, names);
+
+/**
  * Call a tool as the browser does and parse its JSON answer. Chromium takes the
  * input as an object and returns the result as a JSON string.
  *
@@ -264,6 +311,7 @@ module.exports = {
     countOrders,
     keepCheckoutAdapter,
     listToolNames,
+    recordMoneiCalls,
     removeStoreFixture,
     waitForCheckoutTools,
 };

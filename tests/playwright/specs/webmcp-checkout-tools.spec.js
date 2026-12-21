@@ -17,6 +17,7 @@ const {
     countOrders,
     keepCheckoutAdapter,
     listToolNames,
+    recordMoneiCalls,
     removeStoreFixture,
     waitForCheckoutTools,
 } = require('../utils/webmcp');
@@ -27,21 +28,21 @@ const {
  * the multi-step recipes, plus the test mode the summary must carry.
  *
  * Runs against the released monei.js, or the build in MONEI_JS_LOCAL when set.
- * Expected run: 13 passed, 2 skipped. Skipped: scenario 4 with the MONEI
- * payment page (needs a real MONEI test key: set MONEI_E2E_REAL_KEY=1 on a store
- * seeded with one) and scenario 6 (needs an HTTPS store and a real key).
+ * Expected run with a real MONEI test key: 16 passed. With MONEI_E2E_FAKE_KEY=1
+ * (a key MONEI refuses, on a MONEI account): 15 passed, 1 skipped, scenario 4
+ * with the MONEI payment page. The card token is real either way, and every
+ * createPayment answer a test needs is routed.
  *
- * A fake key on a MONEI account is enough for the rest: the card token is real,
- * and MONEI refuses the createPayment call of the store.
+ * Scenario 6 (fill_card, then a paid test order) is not in this file: it needs a
+ * public HTTPS store for 3D Secure.
  *
  * Every test fails on a `console.warn` from monei.js: it means the adapter
  * returned a shape the contract refuses.
  */
 
-const HAS_REAL_KEY = process.env.MONEI_E2E_REAL_KEY === '1';
-const REAL_KEY_SKIP_REASON =
-    'Opening the MONEI payment page needs a real MONEI test key; seed the store with one and set MONEI_E2E_REAL_KEY=1';
-const HTTPS_SKIP_REASON = 'fill_card and 3D Secure need an HTTPS store and a real MONEI test key';
+const HAS_FAKE_KEY = process.env.MONEI_E2E_FAKE_KEY === '1';
+const FAKE_KEY_SKIP_REASON =
+    'MONEI_E2E_FAKE_KEY=1: MONEI refuses the key, so no MONEI payment page opens';
 
 /**
  * The first answer when the store refuses the card payment. The createPayment
@@ -156,6 +157,7 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         setConfig('MONEI_CARD_WITH_REDIRECT', '0');
         setConfig('MONEI_BIZUM_WITH_REDIRECT', '0');
         setConfig('MONEI_PAYPAL_WITH_REDIRECT', '0');
+        setConfig('MONEI_EXPRESS_ENABLED', '0');
         warnings = collectMoneiWarnings(page);
     });
 
@@ -285,9 +287,23 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         );
         expect(countOrders()).toBe(ordersBefore);
 
-        // The fake key: MONEI refuses again, which is the same store answer.
+        // The retry: the store creates the payment and the card step goes on to
+        // confirm it. A fake id, as the suite has no real MONEI key.
+        await page.route(
+            isCreatePaymentUrl,
+            (route) =>
+                route.fulfill({
+                    contentType: 'application/json',
+                    body: JSON.stringify({ moneiPaymentId: 'e2e-webmcp-payment' }),
+                }),
+            { times: 1 }
+        );
+        const confirmRequest = page.waitForRequest((request) =>
+            request.url().includes('e2e-webmcp-payment')
+        );
         expect((await callTool(page, 'monei_place_order')).status).toBe('submitted');
         expect(createRequests).toHaveLength(2);
+        await confirmRequest;
     });
 
     // Bug: a createPayment answer that does not say what happened reads as
@@ -461,13 +477,32 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
                 ).toEqual([]);
                 expect(await countOriginTrialMeta()).toBe(0);
             });
+
+            // Bug: the express buttons render before the opt-out, so their frames
+            // keep the tools a later monei.js gives them. They carry none today, so
+            // the order of the calls is what the contract can pin.
+            test('setting off: disableWebMCP runs before the express buttons render', async ({
+                page,
+            }) => {
+                setConfig('PS_JS_THEME_CACHE', isCacheOn ? '1' : '0');
+                setConfig('MONEI_WEBMCP_ENABLED', '0');
+                setConfig('MONEI_EXPRESS_ENABLED', '1');
+                setConfig('MONEI_EXPRESS_LOCATIONS', 'product');
+                setConfig('MONEI_EXPRESS_METHODS', 'paypal');
+                await recordMoneiCalls(page, ['disableWebMCP', 'PayPal']);
+
+                await page.goto(fixture.productPath);
+                await expect
+                    .poll(() => page.evaluate(() => window.moneiCalls))
+                    .toEqual(['disableWebMCP', 'PayPal']);
+            });
         });
     }
 });
 
 test.describe('WebMCP checkout tools on the PrestaShop checkout, real MONEI key', () => {
     // Before beforeAll, so a run that skips never touches the store.
-    test.skip(!HAS_REAL_KEY, REAL_KEY_SKIP_REASON);
+    test.skip(HAS_FAKE_KEY, FAKE_KEY_SKIP_REASON);
 
     test.beforeAll(() => {
         fixture = addStoreFixture();
@@ -485,10 +520,4 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout, real MONEI key'
         expect((await callTool(page, 'monei_place_order')).status).toBe('submitted');
         await page.waitForURL(/^https:\/\/secure\.monei\.com\//, { timeout: 60000 });
     });
-});
-
-test.describe('WebMCP checkout tools on an HTTPS PrestaShop store', () => {
-    test.skip(true, HTTPS_SKIP_REASON);
-
-    test('place_order after fill_card pays the test order', () => {});
 });
