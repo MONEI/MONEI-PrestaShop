@@ -269,6 +269,26 @@ var showMoneiError = function (message) {
     }
 };
 
+/**
+ * How far the card submit got. The checkout tools adapter
+ * (monei-checkout-tools.js) reads it to tell a refusal before the store request
+ * from one after it, and to refuse a second submit.
+ *
+ * `createFailure`: `refused` when createPayment answered with an HTTP 4xx (an
+ * explicit refusal, `{error, message?}`), `unknown` when it gave no answer, a 5xx
+ * or a success without a payment id: MONEI may have created the payment then.
+ */
+var moneiCardSubmitState = {
+    isSubmitting: false,
+    isPaymentCreated: false,
+    createFailure: null,
+};
+
+var moneiEndCardSubmit = (moneiButton) => {
+    moneiCardSubmitState.isSubmitting = false;
+    moneiEnableButton(moneiButton);
+};
+
 var moneiTokenHandler = async (parameters = {}) => {
     const { paymentToken, cardholderName = null, moneiConfirmationButton = null } = parameters;
 
@@ -300,9 +320,12 @@ var moneiTokenHandler = async (parameters = {}) => {
     try {
         params.paymentId = await createMoneiPayment();
     } catch (error) {
-        if (moneiConfirmationButton) moneiEnableButton(moneiConfirmationButton);
+        moneiCardSubmitState.createFailure =
+            error.status >= 400 && error.status < 500 ? 'refused' : 'unknown';
+        if (moneiConfirmationButton) moneiEndCardSubmit(moneiConfirmationButton);
         return;
     }
+    moneiCardSubmitState.isPaymentCreated = true;
 
     try {
         const result = await monei.confirmPayment(params);
@@ -327,7 +350,7 @@ var handleMoneiTokenResult = (result, moneiConfirmationButton) => {
                     ? moneiPaymentProcessed
                     : 'Payment processed')
         );
-        if (moneiConfirmationButton) moneiEnableButton(moneiConfirmationButton);
+        if (moneiConfirmationButton) moneiEndCardSubmit(moneiConfirmationButton);
     }
 };
 
@@ -339,7 +362,7 @@ var handleMoneiTokenError = (error, params, moneiConfirmationButton) => {
         // Fallback to showing error
         hideMoneiLoading();
         showMoneiError(`${error.status} (${error.statusCode}): ${error.message}`);
-        if (moneiConfirmationButton) moneiEnableButton(moneiConfirmationButton);
+        if (moneiConfirmationButton) moneiEndCardSubmit(moneiConfirmationButton);
     }
     moneiLog('error', 'TokenHandler', 'Payment error occurred', { params, error });
 };
@@ -363,7 +386,9 @@ var moneiAddChangeEventToCheckboxes = (moneiButton) => {
         );
         requiredCheckboxes.forEach((checkbox) => {
             checkbox.addEventListener('change', () => {
-                moneiValidConditions()
+                // Never re-enabled while a card submit runs: a second click would
+                // send a second payment.
+                moneiValidConditions() && !moneiCardSubmitState.isSubmitting
                     ? moneiEnableButton(moneiButton)
                     : moneiDisableButton(moneiButton);
             });
@@ -744,13 +769,19 @@ function initMoneiCard() {
         e.preventDefault();
         e.stopPropagation();
 
+        // Also stops the Enter key of the card field, which clicks the button.
+        if (moneiCardSubmitState.isSubmitting) return;
+        moneiCardSubmitState.isSubmitting = true;
+        moneiCardSubmitState.isPaymentCreated = false;
+        moneiCardSubmitState.createFailure = null;
+
         moneiDisableButton(moneiConfirmationButton);
 
         if (
             !moneiPaymentForm.checkValidity() ||
             !validateMoneiCardHolderName(moneiCardHolderName.value)
         ) {
-            moneiEnableButton(moneiConfirmationButton);
+            moneiEndCardSubmit(moneiConfirmationButton);
             return;
         }
 
@@ -764,7 +795,7 @@ function initMoneiCard() {
             if (!token) {
                 moneiCardRenderContainer.classList.add('is-invalid');
                 moneiCardErrors.innerHTML = `<div class="alert alert-danger">${error}</div>`;
-                moneiEnableButton(moneiConfirmationButton);
+                moneiEndCardSubmit(moneiConfirmationButton);
                 return;
             }
 
@@ -778,7 +809,7 @@ function initMoneiCard() {
         } catch (error) {
             moneiCardRenderContainer.classList.add('is-invalid');
             moneiCardErrors.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
-            moneiEnableButton(moneiConfirmationButton);
+            moneiEndCardSubmit(moneiConfirmationButton);
             moneiLog('error', 'CardInput', 'Failed to create token', error);
         }
     });
