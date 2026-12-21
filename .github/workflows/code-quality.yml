@@ -67,6 +67,43 @@ jobs:
                       -print0 \
                     | xargs -0 -n1 -P4 php -l
 
+    release-package:
+        name: Release package (PHP ${{ matrix.php }})
+        runs-on: ubuntu-latest
+
+        # Builds monei.zip with the same script as release.yml and checks what
+        # stores would install: production dependencies only, no development
+        # files, and every shipped PHP file (vendor included) parses on the
+        # module's floor and on a current PHP.
+        strategy:
+            fail-fast: false
+            matrix:
+                php: ['7.4', '8.1']
+
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Setup PHP
+              uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+              with:
+                  php-version: ${{ matrix.php }}
+                  coverage: none
+                  tools: composer
+
+            - name: Install production Composer dependencies
+              uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
+              with:
+                  composer-options: --no-dev --optimize-autoloader
+
+            - name: Build the release archive
+              run: scripts/build-release-zip.sh "$RUNNER_TEMP/monei.zip"
+
+            - name: Check the release archive
+              run: scripts/check-release-zip.sh "$RUNNER_TEMP/monei.zip"
+
     javascript:
         name: JavaScript code style
         runs-on: ubuntu-latest

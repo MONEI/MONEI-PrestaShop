@@ -24,45 +24,16 @@ jobs:
         php_extensions: mbstring
 
     - name: Archive Release
-      run: |
-        mkdir ../monei
-        cp -r . ../monei/
-        cd ..
-        # ⚠️ Every pattern is anchored with the monei/ prefix. Paths inside the
-        # archive start there, so '/build/*' never matched anything — which is why
-        # the output.log exclusion had to be written as 'monei/output.log'.
-        # Anything missing here ships to merchants and to the Addons validator.
-        # DOCKER_ENV and docker_tag are written by php-actions/composer: the
-        # runner's environment, served publicly from every store's module folder.
-        zip -r monei.zip monei \
-          -x '*.git*' \
-          -x 'monei/build/*' \
-          -x 'monei/output.log' \
-          -x 'monei/docs/*' \
-          -x 'monei/tests/*' \
-          -x 'monei/node_modules/*' \
-          -x 'monei/package.json' \
-          -x 'monei/package-lock.json' \
-          -x 'monei/eslint.config.js' \
-          -x 'monei/.prettierrc' \
-          -x 'monei/.prettierignore' \
-          -x 'monei/.php-cs-fixer.php' \
-          -x 'monei/.php_cs.cache' \
-          -x 'monei/phpunit.xml' \
-          -x 'monei/.env' \
-          -x 'monei/.playwright-mcp/*' \
-          -x 'monei/.claude/*' \
-          -x 'monei/CLAUDE.md' \
-          -x 'monei/.mcp.json' \
-          -x 'monei/.yarnrc.yml' \
-          -x 'monei/.yarn/*' \
-          -x 'monei/Dockerfile-php-build' \
-          -x 'monei/vendor/*/CLAUDE.md' \
-          -x 'monei/vendor/*/*/tests/*' \
-          -x 'monei/.nvmrc' \
-          -x 'monei/DOCKER_ENV' \
-          -x 'monei/docker_tag'
-        
+      run: scripts/build-release-zip.sh ../monei.zip
+
+    # Stops a broken archive before it reaches stores: the same check runs on
+    # every push (Code Quality, "Release package"), plus the tag must match
+    # the version monei.php declares.
+    - name: Check Release Archive
+      env:
+        TAG: ${{ github.event.release.tag_name }}
+      run: scripts/check-release-zip.sh ../monei.zip "$TAG"
+
     - name: Upload Release
       uses: ncipollo/release-action@v1.14.0
       with:
