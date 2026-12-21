@@ -2005,8 +2005,15 @@ test.describe('agent seller: quote and order routes', () => {
             }) => {
                 // Bug caught: a repriced order appears paid, or ordinary checkout loses
                 // its amount check.
+                const [validCart, validTotal] = createOrdinaryCart();
                 const [ordinaryCart, ordinaryTotal] = createOrdinaryCart();
-                expect(ordinaryTotal).toBe(2143);
+                expect([validTotal, ordinaryTotal]).toEqual([2143, 2143]);
+
+                // The withdrawal before the amount check keeps a rule that is still valid.
+                const valid = madeUpPayment({ amount: validTotal, idCart: validCart });
+                expect((await callback(request, valid)).status()).toBe(200);
+                const paid = orderOfCart(validCart);
+                expect([paid.state, paid.total, isPaid(paid.idOrder)]).toEqual([2, 2143, true]);
 
                 mysql(
                     `UPDATE ps_cart_rule SET date_to = NOW() - INTERVAL 1 MINUTE WHERE id_cart_rule IN (${rules});`
@@ -2028,16 +2035,13 @@ test.describe('agent seller: quote and order routes', () => {
                     body: { error: 'pending_processing', orderRef: attempt.orderRef },
                 });
 
-                // PrestaShop keeps an expired rule on an ordinary cart until validateOrder,
-                // after its own total check, so only a payment that differs is refused there.
-                const ordinary = madeUpPayment({
-                    amount: ordinaryTotal + 100,
-                    idCart: ordinaryCart,
-                });
+                // From PrestaShop 9.1, validateOrder withdraws the expired rule after its own
+                // total check, so a payment at the old total would give a paid order.
+                const ordinary = madeUpPayment({ amount: ordinaryTotal, idCart: ordinaryCart });
                 expect((await callback(request, ordinary)).status()).toBe(200);
                 const failed = orderOfCart(ordinaryCart);
                 expect([failed.state, isPaid(failed.idOrder)]).toEqual([8, false]);
-                expect(failed.note).toContain(`Payment ${ordinary.id} (2243 EUR) does not match`);
+                expect(failed.note).toContain(`Payment ${ordinary.id} (2143 EUR) does not match`);
             });
 
             test('the merchant marks the held order paid: the replay answers orderPaid true (test 25)', async ({

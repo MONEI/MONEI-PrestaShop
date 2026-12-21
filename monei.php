@@ -3314,6 +3314,7 @@ class Monei extends PaymentModule
         $moneiService = self::getService('service.monei');
         $moneiPayment = $moneiService->getMoneiPayment($monei2PaymentEntity->getId());
         if ($moneiPayment
+            && $moneiPayment->getPaymentMethod()
             && $moneiPayment->getPaymentMethod()->getMethod() === PaymentPaymentMethod::METHOD_MULTIBANCO
             && $moneiPayment->getStatus() === PaymentStatus::PENDING
         ) {
