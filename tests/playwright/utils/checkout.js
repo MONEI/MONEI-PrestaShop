@@ -221,11 +221,9 @@ const CARD_PART_TEST_ID = {
 /**
  * Selectors for the MONEI component iframes.
  *
- * ⚠️ Matched on `title`, never on `src`. These are zoid iframes: the element is
- * created with an empty `src` and the real document is loaded internally, so the
- * frame reports a `js.monei.com/v2/inner-*` URL while the element attribute stays
- * empty. An `iframe[src*=...]` selector therefore matches nothing, and the failure
- * looks like the component never mounting.
+ * Matched on `title`, which monei.js v3 sets to the component tag (for example
+ * `monei_card_input`). The `src` carries the SDK version path and a query string,
+ * so a `title` selector stays stable when the SDK path changes.
  */
 const COMPONENT_FRAME = {
     card: 'iframe[title="monei_card_input"]',
