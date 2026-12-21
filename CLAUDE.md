@@ -253,10 +253,11 @@ $paymentService = Monei::getService('monei.service.payment');
 - `PaidOrderGuard` runs for every checkout: a callback of another payment never
   changes a paid order, and a second success gets a refund note.
   `PAID_OUT` counts as `SUCCEEDED`.
-- ⚠️ Core reprice limit: `validateOrder` reads the cart total before it withdraws
-  an expired cart rule. The agent order cart withdraws them first
-  (`PrestaShopAgentShop::useOrderCart`), so a repriced agent cart gives a held,
-  unpaid order with a note. Ordinary checkout still pays at the old total.
+- ⚠️ Core reprice limit: from PrestaShop 9.1, `validateOrder` reads the cart total
+  before it withdraws an expired cart rule (8.x and 9.0 keep a rule that is already
+  in the cart). The agent order cart (`PrestaShopAgentShop::useOrderCart`) and
+  ordinary checkout (`OrderService::withdrawInvalidCartRules`) withdraw them first,
+  so a repriced cart gives a held, unpaid order with a note.
 - Registration: `MONEI_AGENT_ENABLED` and `MONEI_AGENT_REGISTRATION_TEST|LIVE` per
   shop; the toggle changes only in a one-shop context and needs a Connect (`mk_`)
   key. `MONEI_AGENT_AVAILABILITY` is a global row (the availability call carries
