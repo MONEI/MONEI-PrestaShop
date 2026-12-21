@@ -40,6 +40,7 @@ class ArchitectureTest extends TestCase
         'src/Service/Agent/AgentFeedRow.php',
         'src/Service/Order/PaidOrderGuard.php',
         'src/Service/Payment/CheckoutToolsMethods.php',
+        'src/Service/Monei/CreateRefusal.php',
     ];
 
     public function testPureClassesReferenceNoGuardedOrPrestaShopClass(): void

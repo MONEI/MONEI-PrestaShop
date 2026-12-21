@@ -603,10 +603,10 @@ class MoneiService
             return $moneiPaymentResponse;
         } catch (\Exception $ex) {
             $errorMessage = $this->extractErrorMessage($ex);
-            // Only a MONEI 4xx says no payment exists. A timeout, or a row save
-            // that failed after MONEI created the payment, does not.
+            // Only a MONEI refusal says no payment exists. A timeout, or a row
+            // save that failed after MONEI created the payment, does not.
             $this->isLastCreateRefused = $ex instanceof \Monei\ApiException
-                && $ex->getCode() >= 400 && $ex->getCode() < 500;
+                && CreateRefusal::isRefusedStatus((int) $ex->getCode());
 
             \Monei::logError('[MONEI] Payment creation failed [cart_id=' . $cart->id
                 . ', order_id=' . $built['request']->getOrderId()
