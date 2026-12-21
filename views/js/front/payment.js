@@ -284,7 +284,7 @@ var moneiCardSubmitState = {
     createFailure: null,
 };
 
-var moneiEndCardSubmit = (moneiButton) => {
+var endMoneiCardSubmit = (moneiButton) => {
     moneiCardSubmitState.isSubmitting = false;
     moneiEnableButton(moneiButton);
 };
@@ -322,7 +322,7 @@ var moneiTokenHandler = async (parameters = {}) => {
     } catch (error) {
         moneiCardSubmitState.createFailure =
             error.status >= 400 && error.status < 500 ? 'refused' : 'unknown';
-        if (moneiConfirmationButton) moneiEndCardSubmit(moneiConfirmationButton);
+        if (moneiConfirmationButton) endMoneiCardSubmit(moneiConfirmationButton);
         return;
     }
     moneiCardSubmitState.isPaymentCreated = true;
@@ -350,7 +350,7 @@ var handleMoneiTokenResult = (result, moneiConfirmationButton) => {
                     ? moneiPaymentProcessed
                     : 'Payment processed')
         );
-        if (moneiConfirmationButton) moneiEndCardSubmit(moneiConfirmationButton);
+        if (moneiConfirmationButton) endMoneiCardSubmit(moneiConfirmationButton);
     }
 };
 
@@ -362,7 +362,7 @@ var handleMoneiTokenError = (error, params, moneiConfirmationButton) => {
         // Fallback to showing error
         hideMoneiLoading();
         showMoneiError(`${error.status} (${error.statusCode}): ${error.message}`);
-        if (moneiConfirmationButton) moneiEndCardSubmit(moneiConfirmationButton);
+        if (moneiConfirmationButton) endMoneiCardSubmit(moneiConfirmationButton);
     }
     moneiLog('error', 'TokenHandler', 'Payment error occurred', { params, error });
 };
@@ -781,7 +781,7 @@ function initMoneiCard() {
             !moneiPaymentForm.checkValidity() ||
             !validateMoneiCardHolderName(moneiCardHolderName.value)
         ) {
-            moneiEndCardSubmit(moneiConfirmationButton);
+            endMoneiCardSubmit(moneiConfirmationButton);
             return;
         }
 
@@ -795,7 +795,7 @@ function initMoneiCard() {
             if (!token) {
                 moneiCardRenderContainer.classList.add('is-invalid');
                 moneiCardErrors.innerHTML = `<div class="alert alert-danger">${error}</div>`;
-                moneiEndCardSubmit(moneiConfirmationButton);
+                endMoneiCardSubmit(moneiConfirmationButton);
                 return;
             }
 
@@ -809,7 +809,7 @@ function initMoneiCard() {
         } catch (error) {
             moneiCardRenderContainer.classList.add('is-invalid');
             moneiCardErrors.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
-            moneiEndCardSubmit(moneiConfirmationButton);
+            endMoneiCardSubmit(moneiConfirmationButton);
             moneiLog('error', 'CardInput', 'Failed to create token', error);
         }
     });

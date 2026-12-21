@@ -25,7 +25,7 @@ final class CheckoutToolsMethods
         $methods = [];
 
         foreach ($paymentOptions as $option) {
-            $flow = self::flowOf($option['name'], !empty($option['binary']));
+            $flow = self::getFlow($option['name'], !empty($option['binary']));
 
             // A saved card is one more option of the card method; the summary reports it
             // as a saved card selection, not as a method.
@@ -40,7 +40,7 @@ final class CheckoutToolsMethods
     /**
      * @return string|null null for an option that is not a payment method of the contract
      */
-    private static function flowOf(string $name, bool $isOnPage)
+    private static function getFlow(string $name, bool $isOnPage)
     {
         switch ($name) {
             case 'card':
