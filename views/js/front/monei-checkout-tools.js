@@ -19,6 +19,8 @@
     const SETTLE_TIMEOUT_MS = 10000;
     const REACTION_TIMEOUT_MS = 15000;
     const POLL_MS = 100;
+    // Summary reads before giving up while the buyer keeps changing the delivery.
+    const MAX_SUMMARY_READS = 3;
 
     const BUSY_MESSAGE = 'The store checkout is busy. Try again in a moment.';
     const METHOD_CHANGED_MESSAGE =
@@ -60,13 +62,15 @@
     /**
      * Follow the delivery-form updates. PrestaShop core posts the form to its
      * `data-url-update` with jQuery and has no "update started" event, so the
-     * requests are counted. jQuery events only: the post dispatches no native one.
+     * requests are counted, and each one started bumps the generation. jQuery
+     * events only: the post dispatches no native one.
      * @param {Function} $ - jQuery
      * @return {Object} Update state
      */
     const watchDeliveryUpdates = ($) => {
         const requests = new Set();
         const listeners = new Set();
+        let generation = 0;
         // The form holds a protocol-relative URL; jQuery sends it absolute.
         const toAbsoluteUrl = (url) => new URL(url, window.location.href).href;
         const isUpdateRequest = (settings) => {
@@ -78,6 +82,7 @@
 
         $(document).on('ajaxSend', (event, xhr, settings) => {
             if (isUpdateRequest(settings)) {
+                generation += 1;
                 requests.add(xhr);
             }
         });
@@ -90,6 +95,7 @@
 
         return {
             isPending: () => requests.size > 0,
+            readGeneration: () => generation,
             subscribe: (listener) => {
                 listeners.add(listener);
                 return () => listeners.delete(listener);
@@ -303,6 +309,25 @@
         });
 
     /**
+     * Read the endpoint once no delivery update runs, and again when one started
+     * during the read: the endpoint may have read the cart before it was saved.
+     * @param {Object} deliveryUpdates - From watchDeliveryUpdates
+     * @param {string} endpoint        - The checkouttools controller
+     * @return {Promise<Object>} The data of the settled cart
+     */
+    const fetchSettledCheckoutData = async (deliveryUpdates, endpoint) => {
+        for (let read = 0; read < MAX_SUMMARY_READS; read += 1) {
+            await waitForSettledTotals(deliveryUpdates);
+            const generation = deliveryUpdates.readGeneration();
+            const data = await fetchCheckoutData(endpoint);
+            if (deliveryUpdates.readGeneration() === generation) {
+                return data;
+            }
+        }
+        throw new Error(RECALCULATING_MESSAGE);
+    };
+
+    /**
      * @param {Function}           $        - jQuery
      * @param {{endpoint: string}} settings - Printed by the module
      * @return {Object} CheckoutToolsAdapter
@@ -313,8 +338,7 @@
         return {
             version: 1,
             getCheckout: async () => {
-                await waitForSettledTotals(deliveryUpdates);
-                const data = await fetchCheckoutData(endpoint);
+                const data = await fetchSettledCheckoutData(deliveryUpdates, endpoint);
                 const selected = readSelectedOption();
 
                 return {

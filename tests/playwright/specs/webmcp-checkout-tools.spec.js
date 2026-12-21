@@ -441,6 +441,39 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         expect((await summary).amountTotal).toBe(3508);
     });
 
+    // Bug: the endpoint reads the cart before a carrier change saves, and the
+    // summary answers with that old total.
+    test('summary read during a shipping change reads again', async ({ page }) => {
+        await openDeliveryStep(page);
+        await waitForCheckoutTools(page);
+
+        let markRead;
+        let release;
+        const isRead = new Promise((resolve) => (markRead = resolve));
+        const released = new Promise((resolve) => (release = resolve));
+        await page.route(
+            (url) => url.href.includes('checkouttools'),
+            async (route) => {
+                const response = await route.fetch();
+                markRead();
+                await released;
+                await route.fulfill({ response });
+            },
+            { times: 1 }
+        );
+        const summary = readSummary(page);
+        await isRead;
+
+        const isUpdated = page.waitForResponse(DELIVERY_UPDATE);
+        await page
+            .locator(`[name^="delivery_option"][value="${fixture.carrierIds[1]},"]`)
+            .check({ force: true });
+        await isUpdated;
+        release();
+        // 19.99 + 4.20 tax, 9.00 shipping + 1.89 tax; the held read said 3024.
+        expect((await summary).amountTotal).toBe(3508);
+    });
+
     for (const isCacheOn of [false, true]) {
         test.describe(`"Combine, Compress and Cache" ${isCacheOn ? 'on' : 'off'}`, () => {
             // Bug: the opt-out leaks the tools, the origin-trial token, or `tools`
