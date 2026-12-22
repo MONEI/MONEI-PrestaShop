@@ -214,14 +214,15 @@ const snapshotConfig = (names) => {
 };
 
 /**
- * Put back the rows snapshotConfig() copied, per shop, and drop its table.
+ * Put back the rows snapshotConfig() copied, per shop, and drop its table. The
+ * first query fails when the table is gone, so the rows are not deleted then.
  *
  * @param {string[]} names - The names given to snapshotConfig()
  * @param {string}   table - Its table
  */
 const restoreConfig = (names, table) =>
     mysql(
-        `DELETE FROM ps_configuration WHERE name IN ('${names.join("','")}'); INSERT INTO ps_configuration SELECT * FROM ${table}; DROP TABLE ${table};`
+        `SELECT 1 FROM ${table} LIMIT 0; DELETE FROM ps_configuration WHERE name IN ('${names.join("','")}'); INSERT INTO ps_configuration SELECT * FROM ${table}; DROP TABLE ${table};`
     );
 
 /**

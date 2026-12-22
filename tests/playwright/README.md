@@ -78,8 +78,8 @@ npx playwright test --config tests/playwright/playwright.config.js --project web
 
 It uses the released monei.js. Set `MONEI_JS_LOCAL` to a monei.js build file to
 test a change that is not released yet. Set `MONEI_E2E_FAKE_KEY=1` when the store
-has a key that MONEI refuses: the one row that opens the MONEI payment page then
-skips.
+has a key that MONEI refuses: the row that opens the MONEI payment page and the
+row that pays a test order then skip. The second one also needs an HTTPS store.
 
 ## 3D Secure needs a public HTTPS store
 
