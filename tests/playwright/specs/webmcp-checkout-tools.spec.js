@@ -600,6 +600,10 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
                 page,
             }) => {
                 setConfig('PS_JS_THEME_CACHE', isCacheOn ? '1' : '0');
+                test.skip(
+                    !isMethodOffered('paypal') && !isMethodOffered('googlePay'),
+                    'environmental: the MONEI test account offers no PayPal and no Google Pay.'
+                );
                 setConfig('MONEI_WEBMCP_ENABLED', '0');
                 setConfig('MONEI_EXPRESS_ENABLED', '1');
                 setConfig('MONEI_EXPRESS_LOCATIONS', 'product');
