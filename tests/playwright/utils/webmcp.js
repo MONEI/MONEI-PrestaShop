@@ -23,6 +23,8 @@ const CONFIG_KEYS = [
     'MONEI_CARD_WITH_REDIRECT',
     'MONEI_BIZUM_WITH_REDIRECT',
     'MONEI_PAYPAL_WITH_REDIRECT',
+    'MONEI_ALLOW_GOOGLE',
+    'MONEI_ALLOW_PAYPAL',
     'MONEI_EXPRESS_ENABLED',
     'MONEI_EXPRESS_LOCATIONS',
     'MONEI_EXPRESS_METHODS',
@@ -143,7 +145,8 @@ const removeStoreFixture = (fixture) => {
             );
         }
         // Rows, not Carrier::delete: it needs the Symfony kernel, and the back office
-        // only marks a used carrier deleted. No order uses these carriers.
+        // only marks a used carrier deleted. A carrier of a paid test order stays, marked
+        // deleted, so the order still has it.
         mysql(
             [
                 'ps_carrier_group',
@@ -156,8 +159,14 @@ const removeStoreFixture = (fixture) => {
                 'ps_range_weight',
                 'ps_carrier',
             ]
-                .map((table) => `DELETE FROM ${table} WHERE id_carrier IN (${carrierIds});`)
-                .join(' ') + ` DELETE FROM ps_module_carrier WHERE id_reference IN (${carrierIds});`
+                .map(
+                    (table) =>
+                        `DELETE FROM ${table} WHERE id_carrier IN (${carrierIds}) ` +
+                        'AND id_carrier NOT IN (SELECT id_carrier FROM ps_orders);'
+                )
+                .join(' ') +
+                ` DELETE FROM ps_module_carrier WHERE id_reference IN (${carrierIds});` +
+                ` UPDATE ps_carrier SET active = 0, deleted = 1 WHERE id_carrier IN (${carrierIds});`
         );
         psEval(`
             Context::getContext()->employee = new Employee(1);

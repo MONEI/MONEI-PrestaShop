@@ -1,14 +1,29 @@
-const { test, expect } = require('../utils/test');
+const { test, expect, isDevApi } = require('../utils/test');
+const { THREE_DS_SKIP_REASON, supportsThreeDs } = require('../utils/env');
 const {
+    ADDRESS,
+    CARDS,
+    CARD_CVC,
     COMPONENT_FRAME,
     acceptTerms,
     addToCartAndCheckout,
+    completeThreeDs,
     expectCardFieldsReady,
+    expectCreatePayload,
+    expectOrderConfirmation,
     fillAddress,
     fillCard,
     fillPersonalInformation,
 } = require('../utils/checkout');
-const { deleteConfig, restoreConfig, setConfig, snapshotConfig } = require('../utils/ps-cli');
+const { isMethodOffered } = require('../utils/customers');
+const {
+    deleteConfig,
+    mysql,
+    orderStateId,
+    restoreConfig,
+    setConfig,
+    snapshotConfig,
+} = require('../utils/ps-cli');
 const {
     PRODUCT_NAME,
     addStoreFixture,
@@ -28,13 +43,12 @@ const {
  * the multi-step recipes, plus the test mode the summary must carry.
  *
  * Runs against the released monei.js, or the build in MONEI_JS_LOCAL when set.
- * Expected run with a real MONEI test key: 16 passed. With MONEI_E2E_FAKE_KEY=1
- * (a key MONEI refuses, on a MONEI account): 15 passed, 1 skipped, scenario 4
- * with the MONEI payment page. The card token is real either way, and every
- * createPayment answer a test needs is routed.
- *
- * Scenario 6 (fill_card, then a paid test order) is not in this file: it needs a
- * public HTTPS store for 3D Secure.
+ * Expected run with a real MONEI test key on an HTTPS store: 19 passed, 1 skipped,
+ * the row where MONEI refuses the create. One more skips when the account offers no
+ * Apple Pay, and scenario 6 skips on a store that is not HTTPS (3D Secure). With
+ * MONEI_E2E_FAKE_KEY=1 (a key MONEI refuses, on a MONEI account): 18 passed, 2
+ * skipped, scenario 4 with the MONEI payment page and scenario 6. The card token is
+ * real either way, and every other createPayment answer a test needs is routed.
  *
  * Every test fails on a `console.warn` from monei.js: it means the adapter
  * returned a shape the contract refuses.
@@ -88,12 +102,15 @@ const chooseCarrier = async (page, carrierId) => {
  * Drive a guest cart with the fixture product to the delivery step.
  *
  * @param {import('@playwright/test').Page} page - Page under test
+ * @return {Promise<string>} The guest email
  */
 const openDeliveryStep = async (page) => {
+    const email = `e2e-webmcp-${Date.now()}@example.com`;
     await addToCartAndCheckout(page, fixture.productPath);
-    await fillPersonalInformation(page, `e2e-webmcp-${Date.now()}@example.com`);
+    await fillPersonalInformation(page, email);
     await fillAddress(page);
     await chooseCarrier(page, fixture.carrierIds[0]);
+    return email;
 };
 
 /**
@@ -101,14 +118,16 @@ const openDeliveryStep = async (page) => {
  * payment step, and wait for the MONEI checkout tools.
  *
  * @param {import('@playwright/test').Page} page - Page under test
+ * @return {Promise<string>} The guest email
  */
 const openPaymentStep = async (page) => {
-    await openDeliveryStep(page);
+    const email = await openDeliveryStep(page);
     await page.locator('#checkout-delivery-step [type="submit"]').first().click();
     await expect(page.locator('#checkout-payment-step')).toHaveClass(/-current/, {
         timeout: 30000,
     });
     await waitForCheckoutTools(page);
+    return email;
 };
 
 const selectOption = (page, moduleName) =>
@@ -149,26 +168,26 @@ const readSummary = (page) => callTool(page, 'monei_get_checkout_summary');
 const findMethod = (summary, method) =>
     summary.paymentMethods.find((entry) => entry.method === method);
 
+test.beforeEach(({ page }) => {
+    setConfig('MONEI_WEBMCP_ENABLED', '1');
+    setConfig('PS_JS_THEME_CACHE', '0');
+    setConfig('MONEI_CARD_WITH_REDIRECT', '0');
+    setConfig('MONEI_BIZUM_WITH_REDIRECT', '0');
+    setConfig('MONEI_PAYPAL_WITH_REDIRECT', '0');
+    setConfig('MONEI_EXPRESS_ENABLED', '0');
+    warnings = collectMoneiWarnings(page);
+});
+
+test.afterEach(() => {
+    expect(warnings, 'console.warn from monei.js').toEqual([]);
+});
+
 test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
     test.beforeAll(() => {
         fixture = addStoreFixture();
     });
 
     test.afterAll(() => removeStoreFixture(fixture));
-
-    test.beforeEach(({ page }) => {
-        setConfig('MONEI_WEBMCP_ENABLED', '1');
-        setConfig('PS_JS_THEME_CACHE', '0');
-        setConfig('MONEI_CARD_WITH_REDIRECT', '0');
-        setConfig('MONEI_BIZUM_WITH_REDIRECT', '0');
-        setConfig('MONEI_PAYPAL_WITH_REDIRECT', '0');
-        setConfig('MONEI_EXPRESS_ENABLED', '0');
-        warnings = collectMoneiWarnings(page);
-    });
-
-    test.afterEach(() => {
-        expect(warnings, 'console.warn from monei.js').toEqual([]);
-    });
 
     // Bug: the summary differs from what the module charges, so an agent confirms
     // one amount and the buyer pays another. The literals are those of the
@@ -211,7 +230,8 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         await openPaymentStep(page);
         const summary = await readSummary(page);
         expect(findMethod(summary, 'card').flow).toBe('embedded');
-        expect(findMethod(summary, 'paypal').flow).toBe('click');
+        const isPayPalOffered = isMethodOffered('paypal');
+        expect(findMethod(summary, 'paypal')?.flow).toBe(isPayPalOffered ? 'click' : undefined);
 
         expect(await callTool(page, 'monei_select_payment_method', { method: 'bizum' })).toEqual({
             selected: 'bizum',
@@ -223,7 +243,9 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         setConfig('MONEI_PAYPAL_WITH_REDIRECT', '1');
         const redirectSummary = await readSummary(page);
         expect(findMethod(redirectSummary, 'card').flow).toBe('redirect');
-        expect(findMethod(redirectSummary, 'paypal').flow).toBe('redirect');
+        expect(findMethod(redirectSummary, 'paypal')?.flow).toBe(
+            isPayPalOffered ? 'redirect' : undefined
+        );
     });
 
     test.describe('Safari that cannot pay with Apple Pay', () => {
@@ -235,6 +257,10 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         // Bug: the summary offers the Apple Pay option that payment.js hid, and
         // the select ticks its hidden radio, so the buyer sees no Apple Pay button.
         test('summary and select skip a hidden Apple Pay option', async ({ page }) => {
+            test.skip(
+                !isMethodOffered('applePay'),
+                'environmental: the MONEI test account offers no Apple Pay.'
+            );
             const keys = ['MONEI_ALLOW_APPLE'];
             const table = snapshotConfig(keys);
             try {
@@ -576,13 +602,18 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
                 setConfig('MONEI_WEBMCP_ENABLED', '0');
                 setConfig('MONEI_EXPRESS_ENABLED', '1');
                 setConfig('MONEI_EXPRESS_LOCATIONS', 'product');
-                setConfig('MONEI_EXPRESS_METHODS', 'paypal');
-                await recordMoneiCalls(page, ['disableWebMCP', 'PayPal']);
+                // An account without PayPal renders the Google Pay button.
+                const [method, component] = isMethodOffered('paypal')
+                    ? ['paypal', 'PayPal']
+                    : ['googlePay', 'PaymentRequest'];
+                setConfig(`MONEI_ALLOW_${component === 'PayPal' ? 'PAYPAL' : 'GOOGLE'}`, '1');
+                setConfig('MONEI_EXPRESS_METHODS', method);
+                await recordMoneiCalls(page, ['disableWebMCP', component]);
 
                 await page.goto(fixture.productPath);
                 await expect
                     .poll(() => page.evaluate(() => window.moneiCalls))
-                    .toEqual(['disableWebMCP', 'PayPal']);
+                    .toEqual(['disableWebMCP', component]);
             });
         });
     }
@@ -606,6 +637,53 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout, real MONEI key'
         await acceptTerms(page);
 
         expect((await callTool(page, 'monei_place_order')).status).toBe('submitted');
-        await page.waitForURL(/^https:\/\/secure\.monei\.com\//, { timeout: 60000 });
+        const paymentPage = isDevApi()
+            ? 'https://secure.monei-dev.com/payments/'
+            : 'https://secure.monei.com/payments/';
+        await page.waitForURL((url) => url.href.startsWith(paymentPage), { timeout: 60000 });
+    });
+
+    // Bug: the card an agent fills never becomes a paid order, or MONEI charges
+    // another amount than the summary the agent confirmed.
+    test('place_order after fill_card pays the test order', async ({ page }) => {
+        test.skip(!supportsThreeDs(), THREE_DS_SKIP_REASON);
+        const email = await openPaymentStep(page);
+        expect(
+            await callTool(page, 'monei_select_payment_method', { method: 'card' })
+        ).toHaveProperty('selected', 'card');
+        await expectCardFieldsReady(page);
+
+        const cardElement = await page.locator(COMPONENT_FRAME.card).elementHandle();
+        const cardFrame = await cardElement.contentFrame();
+        await expect
+            .poll(() => listToolNames(cardFrame), { timeout: 30000 })
+            .toContain('fill_card');
+        await callTool(cardFrame, 'fill_card', {
+            number: CARDS.direct,
+            expiry: '1234',
+            cvc: CARD_CVC,
+        });
+        await page.fill('#monei-card-holder-name', `${ADDRESS.firstName} ${ADDRESS.lastName}`);
+        await acceptTerms(page);
+
+        // 19.99 + 4.20 tax, 5.00 shipping + 1.05 tax.
+        expect(await readSummary(page)).toMatchObject({
+            amountTotal: 3024,
+            currency: 'EUR',
+            missing: [],
+            selectedPaymentMethod: 'card',
+        });
+        expect((await callTool(page, 'monei_place_order')).status).toBe('submitted');
+        await completeThreeDs(page);
+
+        const { reference } = await expectOrderConfirmation(page);
+        expect(expectCreatePayload(email, 3024).status).toBe('SUCCEEDED');
+        expect(
+            mysql(
+                'SELECT o.reference, o.current_state, o.total_paid, p.status, p.amount FROM ps_orders o ' +
+                    'JOIN ps_customer c ON c.id_customer = o.id_customer ' +
+                    `JOIN ps_monei2_payment p ON p.id_order = o.id_order WHERE c.email = '${email}';`
+            ).split('\t')
+        ).toEqual([reference, orderStateId('PS_OS_PAYMENT'), '30.240000', 'SUCCEEDED', '3024']);
     });
 });
