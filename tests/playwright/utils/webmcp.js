@@ -6,9 +6,10 @@ const { mysql, psEval, restoreConfig, snapshotConfig } = require('./ps-cli');
  *
  * The fixture adds a 19.99 product taxed at 21 % in Spain and two carriers at
  * 5.00 and 9.00 (taxed the same), so each amount of the summary has a literal
- * that can be worked out by hand. Every row it adds is removed after, and every
- * setting a spec may change is saved first and put back after. The guest carts
- * and customers of each checkout stay, as in every spec of the suite.
+ * that can be worked out by hand. Every row it adds is removed after, except a
+ * carrier that a paid test order uses: it stays, marked deleted. Every setting a
+ * spec may change is saved first and put back after. The guest carts and
+ * customers of each checkout stay, as in every spec of the suite.
  */
 
 /**
@@ -20,6 +21,7 @@ const CONFIG_KEYS = [
     'MONEI_PRODUCTION_MODE',
     'MONEI_API_KEY',
     'MONEI_ACCOUNT_ID',
+    'MONEI_CARD_LAYOUT',
     'MONEI_CARD_WITH_REDIRECT',
     'MONEI_BIZUM_WITH_REDIRECT',
     'MONEI_PAYPAL_WITH_REDIRECT',

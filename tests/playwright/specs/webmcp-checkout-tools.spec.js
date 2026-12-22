@@ -171,6 +171,7 @@ const findMethod = (summary, method) =>
 test.beforeEach(({ page }) => {
     setConfig('MONEI_WEBMCP_ENABLED', '1');
     setConfig('PS_JS_THEME_CACHE', '0');
+    setConfig('MONEI_CARD_LAYOUT', 'single');
     setConfig('MONEI_CARD_WITH_REDIRECT', '0');
     setConfig('MONEI_BIZUM_WITH_REDIRECT', '0');
     setConfig('MONEI_PAYPAL_WITH_REDIRECT', '0');
