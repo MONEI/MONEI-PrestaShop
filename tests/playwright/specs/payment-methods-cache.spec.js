@@ -95,9 +95,11 @@ const NO_ANSWER = 'MONEI did not answer. Try again later.';
 const NOTHING_ON = 'No payment method of this module is on in MONEI.';
 const REJECTED_KEY = 'MONEI rejected the API key. Check it in the Settings tab.';
 const OTHER_ACCOUNT = 'This Account ID does not belong to the API key.';
+const WRONG_FORMAT = 'The format of the API key is not valid. Check it in the Settings tab.';
 
 const fakeKey = (digit) => `pk_test_${digit.repeat(32)}`;
 const FAKE_LIVE_KEY = `pk_live_${'0'.repeat(32)}`;
+const INVALID_FORMAT_KEY = `${fakeKey('0')}\x7f`;
 const now = () => Math.floor(Date.now() / 1000);
 
 const deleteEntries = () => mysql(`DELETE FROM ${TABLE};`);
@@ -614,6 +616,50 @@ test.describe('settings save', () => {
         expect(readRow(testKeyHash(1))).toEqual(entry);
     });
 
+    // Bug caught: a typing error replaces a working key, and the AgentShop and the signing
+    // secret of that key go. MONEI is not asked about the key of the other mode.
+    test('a new key with a wrong format is refused in both modes', async ({ page }) => {
+        setValues({ MONEI_ACCOUNT_ID: 'e2e-live-account', MONEI_API_KEY: FAKE_LIVE_KEY });
+        const readStored = () => [
+            testKeyHash(1),
+            readValue('MONEI_API_KEY'),
+            sha256(readValue('MONEI_TEST_SIGNING_SECRET')),
+        ];
+        const stored = readStored();
+
+        await openModuleConfiguration(page);
+        for (const [name, key, error] of [
+            ['MONEI_TEST_API_KEY', INVALID_FORMAT_KEY, 'Invalid test credentials.'],
+            ['MONEI_API_KEY', `${FAKE_LIVE_KEY}\x7f`, 'Invalid production credentials.'],
+        ]) {
+            const alerts = await saveCredentials(page, { [name]: key });
+            expect(alerts).toContain(error);
+            expect(alerts).not.toContain(SAVED);
+            expect(readStored()).toEqual(stored);
+        }
+        expect(mysql(`SELECT COUNT(*) FROM ${TABLE};`)).toBe('0');
+    });
+
+    // Bug caught: the merchant waits for the end of an outage, and the key is wrong.
+    test('a stored key with a wrong format gives the advice to check it', async ({ page }) => {
+        setValues({ MONEI_TEST_API_KEY: INVALID_FORMAT_KEY });
+        await openModuleConfiguration(page);
+        expect(await readAlerts(page)).toContain(WRONG_FORMAT);
+
+        const refreshAlerts = await refreshMethods(page);
+        expect(refreshAlerts).toContain(WRONG_FORMAT);
+        expect(refreshAlerts).not.toContain(NO_ANSWER);
+
+        for (const alerts of [
+            await saveMethods(page, { MONEI_ALLOW_MULTIBANCO: !isMethodOffered('multibanco') }),
+            await saveCredentials(page, { MONEI_TEST_ACCOUNT_ID: 'e2e-other-account' }),
+        ]) {
+            expect(alerts).toContain(SAVED);
+            expect(alerts).toContain(WRONG_FORMAT);
+            expect(alerts).not.toContain(NO_ANSWER);
+        }
+    });
+
     // Bug caught: live mode is checked with the test key, and a wrong live key is stored.
     test('a wrong live key is refused, and the shop stays in test mode', async ({ page }) => {
         const entry = seedFreshEntry(testKeyHash(1), CARD);
@@ -974,5 +1020,81 @@ test.describe('checkout', () => {
             await page.goto('/order', { waitUntil: 'domcontentloaded' });
             expect(readRow(keyHash).startedAt).toBeGreaterThan(entry.startedAt);
         });
+    });
+});
+
+test.describe('API key format', () => {
+    const KEY_ERROR = 'The format of the MONEI API key is not valid.';
+    const readLastLogId = () => mysql('SELECT IFNULL(MAX(id_log), 0) FROM ps_log;');
+    const readNewLogs = (lastLogId) =>
+        mysql(`SELECT message FROM ps_log WHERE id_log > ${lastLogId} ORDER BY id_log;`).split(
+            '\n'
+        );
+
+    // Bug caught: a payment starts without the check of the API key format.
+    test('the API key format is checked before a payment', async ({ page }) => {
+        test.skip(!isMethodOffered('card'), 'environmental: the test account offers no card.');
+        await goToPaymentStep(page);
+        expect(await readMoneiOptions(page)).toContain('monei-card');
+        setValues({ MONEI_TEST_API_KEY: INVALID_FORMAT_KEY, MONEI_LOG_LEVEL: '1' });
+        const lastLogId = readLastLogId();
+
+        // Not through the tunnel: Cloudflare replaces the body of a 502.
+        const token = await page.evaluate(() => window.prestashop.static_token);
+        const cookies = await page.context().cookies();
+        const answer = exec([
+            'curl',
+            '--silent',
+            '--max-time',
+            '60',
+            '--write-out',
+            '\\n%{http_code}',
+            '--header',
+            `Host: ${new URL(page.url()).host}`,
+            '--header',
+            'X-Forwarded-Proto: https',
+            '--header',
+            `Cookie: ${cookies.map(({ name, value }) => `${name}=${value}`).join('; ')}`,
+            '--data',
+            JSON.stringify({ token, paymentMethod: 'card' }),
+            'http://localhost/module/monei/createPayment',
+        ]);
+        expect
+            .soft(answer)
+            .toBe(`{"error":"Payment creation failed","message":"${KEY_ERROR}"}\n502`);
+
+        await page.goto('/order', { waitUntil: 'domcontentloaded' });
+        await expect(page.locator('#checkout-payment-step')).toHaveClass(/-current/);
+        expect.soft(await readMoneiOptions(page)).toEqual([]);
+
+        // One page load can log the same message more than once.
+        expect
+            .soft([...new Set(readNewLogs(lastLogId))])
+            .toEqual([
+                expect.stringMatching(
+                    /^\[MONEI\] Payment creation failed \[cart_id=\d+, order_id=\w+, error=The format of the MONEI API key is not valid\.\]$/
+                ),
+                `MONEI - Exception - monei.php - isMoneiAvailable: ${KEY_ERROR} - ${PS_FOLDER}/modules/monei/src/Service/Monei/MoneiClientFactory.php`,
+            ]);
+    });
+
+    // Bug caught: the agent shop call has no format check, as it builds no client.
+    test('the API key format is checked before an agent shop call', () => {
+        setValues({ MONEI_LOG_LEVEL: '1' }, [0, 1, 2]);
+        const lastLogId = readLastLogId();
+
+        const answer = psEval(
+            "$registration = Module::getInstanceByName('monei')->agentRegistration(1, 1);" +
+                "$request = new ReflectionProperty($registration, 'request'); $request->setAccessible(true);" +
+                "echo json_encode($request->getValue($registration)('/agent-shops/self', ['method' => 'PUT', 'body' => '{}'," +
+                ` 'headers' => ['Authorization' => '${INVALID_FORMAT_KEY}']]));`
+        );
+
+        expect.soft(JSON.parse(answer)).toEqual({ status: 0, body: [] });
+        expect
+            .soft(readNewLogs(lastLogId))
+            .toEqual([
+                '[MONEI] Agent shop API call not sent: the format of the MONEI API key is not valid.',
+            ]);
     });
 });

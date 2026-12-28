@@ -386,6 +386,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Desacti
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI no ha respost. Torna-ho a provar més tard.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI ha rebutjat la clau API. Revisa-la a la pestanya Configuració.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Aquest ID de Compte no correspon a la clau API. Els pagaments poden fallar fins que el corregeixis.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'El format de la clau API no és vàlid. Revisa-la a la pestanya Configuració.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Aquí no hi ha cap clau API. Introdueix les claus a la pestanya Configuració o selecciona una botiga.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Activats a MONEI: %1$s. Comprovat el %2$s. Ho has canviat a MONEI fa menys d\'un minut? Torna-ho a provar d\'aquí a un minut.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Cap mètode de pagament d\'aquest mòdul no està activat a MONEI. Comprovat el %s. Ho has canviat a MONEI fa menys d\'un minut? Torna-ho a provar d\'aquí a un minut.';

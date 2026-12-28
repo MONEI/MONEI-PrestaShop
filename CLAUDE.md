@@ -198,6 +198,9 @@ $paymentService = Monei::getService('monei.service.payment');
   5 minutes, or 1 hour without a usable list. The refresh button skips each wait.
 - The refresh button (`ask()`) always asks MONEI. A settings save calls
   `askOnSave()` only when the mode, a key, an account ID or a method switch changed.
+- The settings page checks the format of a key before it asks MONEI
+  (`unusableKeyText()`). A save refuses a new key with a wrong format, also the key of
+  the other mode.
 - ⚠️ Never call the SDK's `getAllowed()`: it throws for the whole list when one
   method is not in its enum. The one HTTP call is
   `MoneiClientFactory::fetchAllowedPaymentMethods()`.
@@ -214,6 +217,9 @@ $paymentService = Monei::getService('monei.service.payment');
 - ⚠️ Build every MONEI client with `MoneiClientFactory`. `new MoneiClient($key)`
   writes the key into the SDK's shared default Configuration, and every other
   client in the request then sends it.
+- `MoneiClientFactory::create()` checks the API key format and throws a
+  `MoneiException` for a key that is not valid. An empty key passes. Code that sends
+  a key without `create()` calls `isValidKeyFormat()` first.
 - ⚠️ Customer data goes through `Db` with the query cache off, never Doctrine: the
   delete hooks run from cron, webservice and CLI, where the repositories are null.
 - A PrestaShop guest has an `id_customer` too; guests are never linked.

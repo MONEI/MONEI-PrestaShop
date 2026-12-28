@@ -89,7 +89,10 @@ class MoneiService
         if (self::$paymentMethodList === null) {
             self::$paymentMethodList = new PaymentMethodList(
                 new PaymentMethodStore(),
-                static function (string $apiKey): array {
+                static function (
+                    #[\SensitiveParameter]
+                    string $apiKey
+                ): array {
                     return MoneiClientFactory::fetchAllowedPaymentMethods($apiKey, self::getUserAgent());
                 },
                 'time',

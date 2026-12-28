@@ -387,6 +387,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Desativ
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'A MONEI não respondeu. Tente novamente mais tarde.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'A MONEI rejeitou a chave API. Verifique-a no separador Configurações.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Este ID da Conta não corresponde à chave API. Os pagamentos podem falhar até o corrigir.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'O formato da chave API não é válido. Verifique-a no separador Configurações.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Não existe nenhuma chave API aqui. Introduza as chaves no separador Configurações ou selecione uma loja.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Ativados na MONEI: %1$s. Verificado em %2$s. Fez a alteração na MONEI há menos de um minuto? Tente novamente dentro de um minuto.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Nenhum método de pagamento deste módulo está ativado na MONEI. Verificado em %s. Fez a alteração na MONEI há menos de um minuto? Tente novamente dentro de um minuto.';

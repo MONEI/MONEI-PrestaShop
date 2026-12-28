@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace PsMonei\Tests\Unit\Service;
 
 use PHPUnit\Framework\TestCase;
+use PsMonei\Exception\MoneiException;
 use PsMonei\Service\Monei\MoneiClientFactory;
 
 class MoneiClientFactoryTest extends TestCase
 {
+    private const INVALID_FORMAT_KEY = "pk_test_invalid\x7f";
+
     // Contract 9
     public function testAClientForAnotherKeyDoesNotChangeTheMainClientsKey(): void
     {
@@ -20,6 +23,26 @@ class MoneiClientFactoryTest extends TestCase
         $this->assertSame('pk_test_main', $main->getConfig()->getApiKey('Authorization'));
         $this->assertSame('pk_live_other', $other->getConfig()->getApiKey('Authorization'));
         $this->assertSame('pk_test_main', $main->customers->getConfig()->getApiKey('Authorization'));
+    }
+
+    // Bug: the format of the API key is not checked.
+    public function testAKeyWithAWrongFormatIsRefused(): void
+    {
+        try {
+            MoneiClientFactory::create(self::INVALID_FORMAT_KEY, 'agent');
+            $this->fail('the key is accepted');
+        } catch (MoneiException $e) {
+            $this->assertSame('The format of the MONEI API key is not valid.', $e->getMessage());
+            $this->assertNull($e->getPrevious());
+        }
+    }
+
+    // Bug: the check is stricter than the SDK, and a shop that works today stops.
+    public function testAKeyThatTheSdkSendsIsAccepted(): void
+    {
+        foreach (['', 'pk_test_main '] as $key) {
+            $this->assertSame($key, MoneiClientFactory::create($key, 'agent')->getConfig()->getApiKey('Authorization'));
+        }
     }
 
     // Contract 21: a dev Connect key sent to the prod API is refused, so the dev

@@ -162,7 +162,7 @@ class AdminMoneiCapturePaymentController extends ModuleAdminController
                 'status' => $capturedPayment->getStatus(),
             ]));
         } catch (MoneiException $e) {
-            $errorMessage = 'MONEI - Capture payment error: ' . $e->getMessage() . ' | Code: ' . $e->getCode() . ' | Trace: ' . $e->getTraceAsString();
+            $errorMessage = 'MONEI - Capture payment error: ' . $e->getMessage() . ' | Code: ' . $e->getCode();
             Monei::logError($errorMessage);
 
             $payload = [
@@ -174,7 +174,7 @@ class AdminMoneiCapturePaymentController extends ModuleAdminController
             }
             die(json_encode($payload));
         } catch (Exception $e) {
-            $errorMessage = 'MONEI - Capture payment general error: ' . $e->getMessage() . ' | File: ' . $e->getFile() . ' | Line: ' . $e->getLine() . ' | Trace: ' . $e->getTraceAsString();
+            $errorMessage = 'MONEI - Capture payment general error: ' . $e->getMessage() . ' | File: ' . $e->getFile() . ' | Line: ' . $e->getLine();
             Monei::logError($errorMessage);
 
             $payload = [

@@ -389,6 +389,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'MONEI a
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI neatbildēja. Mēģiniet vēlreiz vēlāk.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI noraidīja API atslēgu. Pārbaudiet to cilnē Iestatījumi.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Šis konta ID neatbilst API atslēgai. Maksājumi var neizdoties, līdz to izlabosiet.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'API atslēgas formāts nav derīgs. Pārbaudiet to cilnē Iestatījumi.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Šeit nav API atslēgas. Ievadiet atslēgas cilnē Iestatījumi vai izvēlieties veikalu.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'MONEI iespējoti: %1$s. Pārbaudīts %2$s. Vai mainījāt to MONEI mazāk nekā pirms minūtes? Mēģiniet vēlreiz pēc minūtes.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Neviens šī moduļa maksājuma veids MONEI nav iespējots. Pārbaudīts %s. Vai mainījāt to MONEI mazāk nekā pirms minūtes? Mēģiniet vēlreiz pēc minūtes.';

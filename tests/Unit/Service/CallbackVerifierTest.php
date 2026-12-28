@@ -503,6 +503,20 @@ class CallbackVerifierTest extends TestCase
     }
 
     /**
+     * Bug: the format check of the API key ends the callback with an exception, so it
+     * answers 500 and not 401.
+     */
+    public function testAModeWithAWrongKeyFormatRefusesTheSignature(): void
+    {
+        $key = "pk_test_invalid\x7f";
+        $body = self::body($this->remote);
+
+        $decision = $this->verifier(self::store(['MONEI_TEST_API_KEY' => $key]))->verify($body, self::sign($body, 'v1', $key));
+
+        $this->assertSame([401, null, 'signature'], [$decision['status'], $decision['payment'], $decision['reason']]);
+    }
+
+    /**
      * Bug: a signed callback of the other mode settles an order: anyone with the
      * merchant's test key can sign a test payment made for a live cart. Each mode still
      * verifies with its own key, so a test signature on a live body is no live proof.

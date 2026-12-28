@@ -1283,16 +1283,22 @@ class Monei extends PaymentModule
             return null;
         }
 
-        return MoneiService::getPaymentMethodList()->isKeyRejected($apiKey) ? $this->failedCallText(PaymentMethodList::KEY_REJECTED) : null;
+        return $this->unusableKeyText($apiKey)
+            ?? (MoneiService::getPaymentMethodList()->isKeyRejected($apiKey) ? $this->failedCallText(PaymentMethodList::KEY_REJECTED) : null);
     }
 
     /**
      * Why the shop cannot ask MONEI with this API key, null when it can.
      */
-    private function unusableKeyText(string $apiKey): ?string
-    {
+    private function unusableKeyText(
+        #[SensitiveParameter]
+        string $apiKey
+    ): ?string {
         if ($apiKey === '') {
             return $this->l('There is no API key here. Enter the keys in the Settings tab or select a shop.');
+        }
+        if (!MoneiClientFactory::isValidKeyFormat($apiKey)) {
+            return $this->l('The format of the API key is not valid. Check it in the Settings tab.');
         }
 
         return null;
@@ -1371,6 +1377,13 @@ class Monei extends PaymentModule
         $isNewTestApiKey = $testApiKey !== (string) Configuration::get('MONEI_TEST_API_KEY');
         $invalidApiKey = $this->l('Invalid production credentials. Please check your Account ID and API Key.');
         $invalidTestApiKey = $this->l('Invalid test credentials. Please check your Test Account ID and Test API Key.');
+        // Also the key of the other mode: a save replaces both.
+        if ($isNewApiKey && !MoneiClientFactory::isValidKeyFormat($apiKey)) {
+            return $this->displayError($invalidApiKey);
+        }
+        if ($isNewTestApiKey && !MoneiClientFactory::isValidKeyFormat($testApiKey)) {
+            return $this->displayError($invalidTestApiKey);
+        }
 
         $hasChanges = $isNewApiKey
             || $isNewTestApiKey
@@ -1379,6 +1392,13 @@ class Monei extends PaymentModule
             || $testAccountId !== (string) Configuration::get('MONEI_TEST_ACCOUNT_ID');
         $keyInUse = $isProductionMode ? $apiKey : $testApiKey;
         if (!$hasChanges || empty($keyInUse)) {
+            return true;
+        }
+
+        $problem = $this->unusableKeyText($keyInUse);
+        if ($problem !== null) {
+            $this->warning[] = $problem;
+
             return true;
         }
 
@@ -1412,7 +1432,10 @@ class Monei extends PaymentModule
             new ConfigurationStore(),
             'time',
             [Connect::class, 'exchange'],
-            static function (string $apiKey): int {
+            static function (
+                #[SensitiveParameter]
+                string $apiKey
+            ): int {
                 try {
                     // A connect code works once, so a slow answer gets more time than at the checkout.
                     $response = MoneiClientFactory::fetchAllowedPaymentMethods($apiKey, MoneiService::getUserAgent(), 35, 10);
@@ -1437,7 +1460,17 @@ class Monei extends PaymentModule
             new ConfigurationStore(),
             $idShopGroup,
             $idShop,
-            static function (string $path, array $args): array {
+            static function (
+                string $path,
+                #[SensitiveParameter]
+                array $args
+            ): array {
+                if (!MoneiClientFactory::isValidKeyFormat($args['headers']['Authorization'] ?? '')) {
+                    Monei::logError('[MONEI] Agent shop API call not sent: the format of the MONEI API key is not valid.');
+
+                    return ['status' => 0, 'body' => []];
+                }
+
                 try {
                     $response = (new Monei\Internal\GuzzleHttp\Client())->request($args['method'], MoneiClientFactory::apiBaseUrl() . $path, [
                         'headers' => ($args['headers'] ?? []) + ['User-Agent' => MoneiService::getUserAgent()],
@@ -1804,8 +1837,11 @@ class Monei extends PaymentModule
      * @param array<string, array{accountId: string, apiKey: string, signingSecret: string}> $switched
      * @param array{idShopGroup: int, idShop: int} $scope
      */
-    public function afterConnectSwitch(array $switched, array $scope): void
-    {
+    public function afterConnectSwitch(
+        #[SensitiveParameter]
+        array $switched,
+        array $scope
+    ): void {
         $registration = $this->agentRegistration($scope['idShopGroup'], $scope['idShop']);
         foreach (array_keys($switched) as $mode) {
             try {
@@ -4089,7 +4125,10 @@ class Monei extends PaymentModule
             return CustomerService::mergeAccounts($settings);
         };
 
-        $customersApi = static function (string $apiKey) {
+        $customersApi = static function (
+            #[SensitiveParameter]
+            string $apiKey
+        ) {
             return MoneiClientFactory::create($apiKey, MoneiService::getUserAgent())->customers;
         };
 

@@ -204,8 +204,12 @@ final class ConnectService
         }
     }
 
-    private function swap(array $result, int $idShopGroup, int $idShop): array
-    {
+    private function swap(
+        #[\SensitiveParameter]
+        array $result,
+        int $idShopGroup,
+        int $idShop
+    ): array {
         $problems = [];
         foreach ($result['errors'] ?? [] as $mode => $error) {
             $problems[] = ['mode' => $mode, 'code' => $error];

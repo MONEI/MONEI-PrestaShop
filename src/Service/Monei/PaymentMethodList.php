@@ -67,8 +67,10 @@ final class PaymentMethodList
      *
      * @return array{methods: string[], cardBrands: string[]}
      */
-    public function forCheckout(string $apiKey): array
-    {
+    public function forCheckout(
+        #[\SensitiveParameter]
+        string $apiKey
+    ): array {
         $keyHash = $this->hashKey($apiKey);
         if (!isset($this->checkoutLists[$keyHash])) {
             $this->checkoutLists[$keyHash] = $this->readOrRefresh($apiKey, $keyHash);
@@ -83,8 +85,10 @@ final class PaymentMethodList
      *
      * @return array{result: string, methods: string[], accountId: ?string}
      */
-    public function ask(string $apiKey): array
-    {
+    public function ask(
+        #[\SensitiveParameter]
+        string $apiKey
+    ): array {
         $answer = $this->callMonei($apiKey);
         if (!$this->isFailure($answer['result'])) {
             $this->saveAnswer($this->hashKey($apiKey), $answer, self::WAIT_AFTER_ASK);
@@ -98,8 +102,10 @@ final class PaymentMethodList
      *
      * @return array{result: string, methods: string[], accountId: ?string}
      */
-    public function askOnSave(string $apiKey): array
-    {
+    public function askOnSave(
+        #[\SensitiveParameter]
+        string $apiKey
+    ): array {
         $answer = $this->callMonei($apiKey);
         if ($this->isFailure($answer['result'])) {
             $this->saveFailure($this->hashKey($apiKey), $answer, 0);
@@ -113,8 +119,10 @@ final class PaymentMethodList
     /**
      * Whether MONEI rejected the key at the last stored call. Makes no call.
      */
-    public function isKeyRejected(string $apiKey): bool
-    {
+    public function isKeyRejected(
+        #[\SensitiveParameter]
+        string $apiKey
+    ): bool {
         $entry = $this->findEntry($this->hashKey($apiKey));
 
         return $entry !== null && $entry['result'] === self::KEY_REJECTED;
@@ -141,8 +149,11 @@ final class PaymentMethodList
         return $status === 401 || $status === 403 ? self::KEY_REJECTED : self::NO_ANSWER;
     }
 
-    private function readOrRefresh(string $apiKey, string $keyHash): array
-    {
+    private function readOrRefresh(
+        #[\SensitiveParameter]
+        string $apiKey,
+        string $keyHash
+    ): array {
         $now = ($this->clock)();
         $entry = $this->findEntry($keyHash);
         $list = $this->getUsableList($entry, $now);
@@ -177,8 +188,10 @@ final class PaymentMethodList
     /**
      * @return array{result: string, list: array, accountId: ?string, startedAt: int, endedAt: int}
      */
-    private function callMonei(string $apiKey): array
-    {
+    private function callMonei(
+        #[\SensitiveParameter]
+        string $apiKey
+    ): array {
         $result = self::NO_ANSWER;
         $data = null;
         $startedAt = ($this->clock)();
@@ -235,8 +248,10 @@ final class PaymentMethodList
         return $entry !== null && $now - $entry['answeredAt'] < self::USABLE_FOR ? $entry['list'] : null;
     }
 
-    private function hashKey(string $apiKey): string
-    {
+    private function hashKey(
+        #[\SensitiveParameter]
+        string $apiKey
+    ): string {
         return hash('sha256', $apiKey);
     }
 
