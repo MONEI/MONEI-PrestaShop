@@ -243,7 +243,11 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
                     'idShop' => (int) $row['id_shop'],
                 ] + $this->cartOrder((int) $row['id_cart']);
             },
-            static function (string $apiKey, string $paymentId) {
+            static function (
+                #[SensitiveParameter]
+                string $apiKey,
+                string $paymentId
+            ) {
                 return MoneiClientFactory::create($apiKey, MoneiService::getUserAgent())->payments->get($paymentId);
             },
             function (string $checkoutId): ?array {

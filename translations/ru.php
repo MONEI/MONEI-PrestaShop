@@ -389,6 +389,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Отк�
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'Нет ответа от MONEI. Попробуйте позже.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI не принимает этот API ключ. Проверьте его на вкладке «Настройки».';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Этот ID Аккаунта не соответствует API ключу. Платежи могут не проходить, пока вы его не исправите.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'Неверный формат API ключа. Проверьте его на вкладке «Настройки».';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Здесь нет API ключа. Введите ключи на вкладке «Настройки» или выберите магазин.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Включены в MONEI: %1$s. Проверено: %2$s. Изменили это в MONEI меньше минуты назад? Попробуйте снова через минуту.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Ни один способ оплаты этого модуля не включён в MONEI. Проверено: %s. Изменили это в MONEI меньше минуты назад? Попробуйте снова через минуту.';

@@ -386,6 +386,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Uitgesc
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI heeft niet geantwoord. Probeer het later opnieuw.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI heeft de API-sleutel geweigerd. Controleer deze op het tabblad Instellingen.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Deze Account ID hoort niet bij de API-sleutel. Betalingen kunnen mislukken totdat u dit corrigeert.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'De indeling van de API-sleutel is ongeldig. Controleer deze op het tabblad Instellingen.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Er is hier geen API-sleutel. Voer de sleutels in op het tabblad Instellingen of selecteer een winkel.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Ingeschakeld in MONEI: %1$s. Gecontroleerd op %2$s. Minder dan een minuut geleden gewijzigd in MONEI? Probeer het over een minuut opnieuw.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Er is geen betaalmethode van deze module ingeschakeld in MONEI. Gecontroleerd op %s. Minder dan een minuut geleden gewijzigd in MONEI? Probeer het over een minuut opnieuw.';

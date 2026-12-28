@@ -473,6 +473,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Wyłąc
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'Brak odpowiedzi z MONEI. Spróbuj ponownie później.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI odrzuciło klucz API. Sprawdź go na karcie Ustawienia.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'To ID konta nie pasuje do klucza API. Płatności mogą się nie udawać, dopóki go nie poprawisz.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'Format klucza API jest nieprawidłowy. Sprawdź go na karcie Ustawienia.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Nie ma tu klucza API. Wprowadź klucze na karcie Ustawienia lub wybierz sklep.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Włączone w MONEI: %1$s. Sprawdzono: %2$s. Zmiana w MONEI została wprowadzona mniej niż minutę temu? Spróbuj ponownie za minutę.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Żadna metoda płatności tego modułu nie jest włączona w MONEI. Sprawdzono: %s. Zmiana w MONEI została wprowadzona mniej niż minutę temu? Spróbuj ponownie za minutę.';

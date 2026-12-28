@@ -5,6 +5,7 @@ namespace PsMonei\Service\Monei;
 use Monei\ApiException;
 use Monei\Model\Payment;
 use Monei\ObjectSerializer;
+use PsMonei\Exception\MoneiException;
 use PsMonei\Repository\ConfigurationStoreInterface;
 use PsMonei\Service\Agent\AgentOrder;
 
@@ -204,8 +205,16 @@ final class CallbackVerifier
      * @param array|null $agent the agent checkout the body names
      * @param int[] $scope
      */
-    private function fetched(?string $signature, \stdClass $data, ?array $row, ?array $agent, string $key, array $scope, bool $isLive): array
-    {
+    private function fetched(
+        ?string $signature,
+        \stdClass $data,
+        ?array $row,
+        ?array $agent,
+        #[\SensitiveParameter]
+        string $key,
+        array $scope,
+        bool $isLive
+    ): array {
         $id = $data->id ?? null;
         if (($signature !== null && !self::headerParses($signature))
             || !is_string($id) || !preg_match(self::ID_FORMAT, $id)) {
@@ -235,8 +244,15 @@ final class CallbackVerifier
      * @param array|null $agent the agent checkout the body names
      * @param int[] $scope
      */
-    private function fetchedAgentPayment(\stdClass $data, string $id, ?array $agent, string $key, array $scope, bool $isLive): array
-    {
+    private function fetchedAgentPayment(
+        \stdClass $data,
+        string $id,
+        ?array $agent,
+        #[\SensitiveParameter]
+        string $key,
+        array $scope,
+        bool $isLive
+    ): array {
         // Not a payment of this shop: nothing to retry.
         if ($agent === null || ($data->orderId ?? null) !== $agent['orderRef'] || !$this->mayOwn($agent, $data->metadata->attempt ?? null, $id)) {
             return self::refused(200, 'payment');
@@ -286,8 +302,13 @@ final class CallbackVerifier
      *
      * @param array{orderId: string, status: string, paid: bool}|null $row
      */
-    private function checkedFetch(string $id, ?array $row, string $key, bool $isLive): array
-    {
+    private function checkedFetch(
+        string $id,
+        ?array $row,
+        #[\SensitiveParameter]
+        string $key,
+        bool $isLive
+    ): array {
         $row = $row ?? ['orderId' => '', 'status' => '', 'paid' => false];
 
         try {
@@ -383,13 +404,21 @@ final class CallbackVerifier
         return $this->store->get($key, ...$scope);
     }
 
-    private static function signatureValid(string $body, string $signature, string $key, ?string $secret): bool
-    {
+    private static function signatureValid(
+        string $body,
+        string $signature,
+        #[\SensitiveParameter]
+        string $key,
+        #[\SensitiveParameter]
+        ?string $secret
+    ): bool {
         try {
             MoneiClientFactory::create($key, '')->verifySignature($body, $signature, $secret);
 
             return true;
         } catch (ApiException $e) {
+            return false;
+        } catch (MoneiException $e) {
             return false;
         }
     }

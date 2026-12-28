@@ -293,6 +293,30 @@ class ConnectWiringTest extends TestCase
     }
 
     /**
+     * Bug: a new key with a wrong format replaces a working key, or only the key of the
+     * submitted mode is checked.
+     */
+    public function testASaveChecksTheFormatOfBothNewKeysFirst(): void
+    {
+        $validate = $this->method(self::MODULE, 'validateApiCredentials');
+
+        foreach (['$isNewApiKey&&!MoneiClientFactory::isValidKeyFormat($apiKey)', '$isNewTestApiKey&&!MoneiClientFactory::isValidKeyFormat($testApiKey)'] as $check) {
+            $this->assertBefore('if(' . $check . '){return$this->displayError(', 'if(!$hasChanges||', $validate, 'the check comes before the save can go on');
+        }
+    }
+
+    /**
+     * Bug: the capture log does not say why MONEI refused the capture.
+     */
+    public function testTheCaptureLogHasTheMessageAndTheCode(): void
+    {
+        $this->assertStringContainsString(
+            "catch(MoneiException\$e){\$errorMessage='MONEI-Capturepaymenterror:'.\$e->getMessage().'|Code:'.\$e->getCode();Monei::logError(\$errorMessage);",
+            $this->code('controllers/admin/AdminMoneiCapturePaymentController.php')
+        );
+    }
+
+    /**
      * Bug: the callback log holds the customer and card data of a payment.
      */
     public function testTheCallbackLogsAnAllowlistOfThePayment(): void

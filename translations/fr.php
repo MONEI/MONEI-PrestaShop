@@ -389,6 +389,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Désact
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI n\'a pas répondu. Réessayez plus tard.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI a refusé la clé API. Vérifiez-la dans l\'onglet Paramètres.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Cet ID de compte ne correspond pas à la clé API. Les paiements peuvent échouer tant que vous ne l\'avez pas corrigé.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'Le format de la clé API n\'est pas valide. Vérifiez-la dans l\'onglet Paramètres.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Aucune clé API n\'est enregistrée ici. Saisissez les clés dans l\'onglet Paramètres ou sélectionnez une boutique.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Activés dans MONEI : %1$s. Vérifié le %2$s. Vous l\'avez modifié dans MONEI il y a moins d\'une minute ? Réessayez dans une minute.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Aucun mode de paiement de ce module n\'est activé dans MONEI. Vérifié le %s. Vous l\'avez modifié dans MONEI il y a moins d\'une minute ? Réessayez dans une minute.';

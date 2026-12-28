@@ -389,6 +389,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Deaktiv
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI svarte ikke. Prøv igjen senere.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI avviste API-nøkkelen. Sjekk den i fanen Innstillinger.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'Denne konto-ID-en hører ikke til API-nøkkelen. Betalinger kan mislykkes til du retter den.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'Formatet på API-nøkkelen er ikke gyldig. Sjekk den i fanen Innstillinger.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Det finnes ingen API-nøkkel her. Skriv inn nøklene i fanen Innstillinger eller velg en butikk.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'Aktivert i MONEI: %1$s. Sjekket %2$s. Endret du det i MONEI for mindre enn ett minutt siden? Prøv igjen om ett minutt.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Ingen av betalingsmetodene i denne modulen er aktivert i MONEI. Sjekket %s. Endret du det i MONEI for mindre enn ett minutt siden? Prøv igjen om ett minutt.';

@@ -389,6 +389,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'MONEI-s
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI ei vastanud. Proovige hiljem uuesti.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI lükkas API võtme tagasi. Kontrollige seda vahekaardil Seaded.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'See konto ID ei vasta API võtmele. Maksed võivad ebaõnnestuda, kuni te selle parandate.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'API võtme vorming ei ole õige. Kontrollige seda vahekaardil Seaded.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'Siin ei ole API võtit. Sisestage võtmed vahekaardil Seaded või valige pood.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'MONEI-s lubatud: %1$s. Kontrollitud %2$s. Kas muutsite seda MONEI-s vähem kui minut tagasi? Proovige minuti pärast uuesti.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'Ükski selle mooduli maksevahend ei ole MONEI-s lubatud. Kontrollitud %s. Kas muutsite seda MONEI-s vähem kui minut tagasi? Proovige minuti pärast uuesti.';

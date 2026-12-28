@@ -381,6 +381,7 @@ $_MODULE['<{monei}prestashop>monei_227abe1e4881f09d31188eaff2f6e2bf'] = 'Off in 
 $_MODULE['<{monei}prestashop>monei_dc7a90a4b614282c44024c4c76c9e203'] = 'MONEI did not answer. Try again later.';
 $_MODULE['<{monei}prestashop>monei_79135f8e134e9a16db0896d06c4b9482'] = 'MONEI rejected the API key. Check it in the Settings tab.';
 $_MODULE['<{monei}prestashop>monei_45a929e1bcb0efd3c1e0abefb14c6be8'] = 'This Account ID does not belong to the API key. Payments can fail until you correct it.';
+$_MODULE['<{monei}prestashop>monei_fe7f4dc4b0461a874a2a364748f68cc7'] = 'The format of the API key is not valid. Check it in the Settings tab.';
 $_MODULE['<{monei}prestashop>monei_7e35b31f86e2b112bc8c25aa87fd7c9b'] = 'There is no API key here. Enter the keys in the Settings tab or select a shop.';
 $_MODULE['<{monei}prestashop>monei_14bd496bcf5f5cfd348181b402607a63'] = 'On in MONEI: %1$s. Checked at %2$s. Changed it in MONEI less than a minute ago? Try again in a minute.';
 $_MODULE['<{monei}prestashop>monei_fe4dcaf2ac0c8d978a7dc960e1e10109'] = 'No payment method of this module is on in MONEI. Checked at %s. Changed it in MONEI less than a minute ago? Try again in a minute.';
