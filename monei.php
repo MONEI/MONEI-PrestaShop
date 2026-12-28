@@ -14,12 +14,14 @@ use PsMonei\Service\Agent\AgentFeed;
 use PsMonei\Service\Agent\AgentOrder;
 use PsMonei\Service\Agent\AgentRegistration;
 use PsMonei\Service\Agent\PrestaShopAgentShop;
+use PsMonei\Service\Express\ExpressMethodResolver;
 use PsMonei\Service\LockService;
 use PsMonei\Service\Monei\ConnectService;
 use PsMonei\Service\Monei\CustomerService;
 use PsMonei\Service\Monei\GdprPayload;
 use PsMonei\Service\Monei\MoneiClientFactory;
 use PsMonei\Service\Monei\MoneiService;
+use PsMonei\Service\Monei\PaymentMethodList;
 use PsMonei\Service\Order\PaidOrderGuard;
 
 if (!defined('_PS_VERSION_')) {
@@ -54,7 +56,7 @@ class Monei extends PaymentModule
     protected $moneiClient = false;
 
     const NAME = 'monei';
-    const VERSION = '2.5.1';
+    const VERSION = '2.6.0';
 
     private static $serviceContainer;
     private static $serviceList;
@@ -64,7 +66,7 @@ class Monei extends PaymentModule
         $this->displayName = 'MONEI Payments';
         $this->name = 'monei';
         $this->tab = 'payments_gateways';
-        $this->version = '2.5.1';
+        $this->version = '2.6.0';
         $this->author = 'MONEI';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = ['min' => '8', 'max' => _PS_VERSION_];
@@ -920,6 +922,12 @@ class Monei extends PaymentModule
             $message .= $this->postProcess(4);
         } elseif (Tools::isSubmit('submitMoneiModuleExpress')) {
             $message .= $this->postProcess(5);
+        } elseif (Tools::isSubmit('submitMoneiRefreshMethods')) {
+            $message .= $this->refreshPaymentMethods();
+        }
+
+        if (!$this->isFormSubmitted() && ($keyWarning = $this->storedKeyWarning()) !== null) {
+            $message .= $this->displayWarning($keyWarning);
         }
 
         // Check Apple Pay domain verification status
@@ -948,8 +956,8 @@ class Monei extends PaymentModule
     }
 
     /**
-     * The submits of the configuration forms. Each one changes settings, so each one
-     * needs the form token.
+     * The submits of the configuration forms. Each one changes settings or calls MONEI,
+     * so each one needs the form token.
      */
     private const FORM_SUBMITS = [
         'submitMoneiConnect',
@@ -959,6 +967,7 @@ class Monei extends PaymentModule
         'submitMoneiModuleStatus',
         'submitMoneiModuleComponentStyle',
         'submitMoneiModuleExpress',
+        'submitMoneiRefreshMethods',
     ];
 
     private function isFormSubmitted(): bool
@@ -1004,7 +1013,6 @@ class Monei extends PaymentModule
     protected function postProcess($which)
     {
         // Debug: Log which section is being processed
-        $validatedValues = null;
         $areKeysStale = false;
 
         switch ($which) {
@@ -1046,12 +1054,7 @@ class Monei extends PaymentModule
             case 2:
                 $section = $this->l('Payment Methods');
                 $form_values = $this->getConfigFormGatewaysValues();
-
-                // Validate payment methods against MONEI API
-                $validatedValues = $this->validatePaymentMethods($form_values);
-
-                // Override form values with validated ones
-                $form_values = $validatedValues;
+                $this->warnAboutSubmittedMethods($form_values);
 
                 break;
             case 3:
@@ -1094,26 +1097,20 @@ class Monei extends PaymentModule
         $modeBefore = $registration->mode();
 
         foreach (array_keys($form_values) as $key) {
-            // For validated payment methods, use the validated value
-            if ($which === 2 && isset($validatedValues) && array_key_exists($key, $validatedValues)) {
-                $value = $validatedValues[$key];
-                Configuration::updateValue($key, $value);
-            } else {
-                // ⚠️ A multiple select is declared as `NAME[]` so the form posts an
-                // array, but PHP names that field `NAME`. Reading `NAME[]` finds
-                // nothing and would then write an empty value to a bogus key, which
-                // looks exactly like the setting refusing to save.
-                $configKey = substr($key, -2) === '[]' ? substr($key, 0, -2) : $key;
-                $value = Tools::getValue($configKey);
+            // ⚠️ A multiple select is declared as `NAME[]` so the form posts an
+            // array, but PHP names that field `NAME`. Reading `NAME[]` finds
+            // nothing and would then write an empty value to a bogus key, which
+            // looks exactly like the setting refusing to save.
+            $configKey = substr($key, -2) === '[]' ? substr($key, 0, -2) : $key;
+            $value = Tools::getValue($configKey);
 
-                // Stored as a comma separated list, which is what everything
-                // reading these settings expects.
-                if (is_array($value)) {
-                    $value = implode(',', array_filter($value, 'strlen'));
-                }
-
-                Configuration::updateValue($configKey, $value);
+            // Stored as a comma separated list, which is what everything
+            // reading these settings expects.
+            if (is_array($value)) {
+                $value = implode(',', array_filter($value, 'strlen'));
             }
+
+            Configuration::updateValue($configKey, $value);
         }
 
         // A cached "not available" or outage must not outlive the merchant's save.
@@ -1199,88 +1196,156 @@ class Monei extends PaymentModule
     }
 
     /**
-     * Validate payment methods against MONEI API
-     *
-     * @param array $form_values Form values to validate
-     *
-     * @return array Modified form values with disabled unavailable methods
+     * The MONEI payment method that each switch of the Payment methods tab shows.
      */
-    protected function validatePaymentMethods($form_values)
+    private const METHOD_SWITCHES = [
+        'MONEI_ALLOW_CARD' => 'card',
+        'MONEI_ALLOW_BIZUM' => 'bizum',
+        'MONEI_ALLOW_APPLE' => 'applePay',
+        'MONEI_ALLOW_GOOGLE' => 'googlePay',
+        'MONEI_ALLOW_PAYPAL' => 'paypal',
+        'MONEI_ALLOW_MULTIBANCO' => 'multibanco',
+        'MONEI_ALLOW_MBWAY' => 'mbway',
+    ];
+
+    /**
+     * Ask MONEI about the submitted method switches when one of them changed. Only adds
+     * notices: a save keeps each switch as the merchant set it.
+     *
+     * @param array $storedValues the stored values of the Payment methods tab
+     */
+    private function warnAboutSubmittedMethods(array $storedValues): void
     {
-        try {
-            // Get available payment methods from MONEI API
-            $moneiService = self::getService('service.monei');
-            if (!$moneiService) {
-                $this->warning[] = $this->l('Unable to access MONEI service.');
+        $submittedValues = [];
+        $hasChanges = false;
+        foreach (array_keys(self::METHOD_SWITCHES) as $switch) {
+            $submittedValues[$switch] = Tools::getValue($switch);
+            $hasChanges = $hasChanges || (bool) $submittedValues[$switch] !== (bool) $storedValues[$switch];
+        }
+        if (!$hasChanges) {
+            return;
+        }
 
-                return $form_values;
+        $apiKey = MoneiService::getStoredApiKey();
+        $problem = $this->unusableKeyText($apiKey);
+        if ($problem !== null) {
+            $this->warning[] = $problem;
+
+            return;
+        }
+
+        $this->warnAboutMethods(MoneiService::getPaymentMethodList()->askOnSave($apiKey), $submittedValues);
+    }
+
+    /**
+     * Ask MONEI which payment methods are on, whatever the stored list says.
+     *
+     * @return string the result, as HTML
+     */
+    private function refreshPaymentMethods(): string
+    {
+        $apiKey = MoneiService::getStoredApiKey();
+        $problem = $this->unusableKeyText($apiKey);
+        if ($problem !== null) {
+            return $this->displayWarning($problem);
+        }
+
+        $answer = MoneiService::getPaymentMethodList()->ask($apiKey);
+        $failure = $this->failedCallText($answer['result']);
+        if ($failure !== null) {
+            return $this->displayWarning($failure);
+        }
+
+        $names = array_map([$this, 'getPaymentMethodName'], array_intersect(self::METHOD_SWITCHES, $answer['methods']));
+        $checkedAt = Tools::displayDate(date('Y-m-d H:i:s'), true);
+        if (!$names) {
+            return $this->displayWarning(sprintf(
+                $this->l('No payment method of this module is on in MONEI. Checked at %s. Changed it in MONEI less than a minute ago? Try again in a minute.'),
+                $checkedAt
+            ));
+        }
+
+        return $this->displayConfirmation(sprintf(
+            $this->l('On in MONEI: %1$s. Checked at %2$s. Changed it in MONEI less than a minute ago? Try again in a minute.'),
+            implode(', ', $names),
+            $checkedAt
+        ));
+    }
+
+    /**
+     * What a page load says about the stored API key of the current mode, null when
+     * there is no known problem. Makes no call.
+     */
+    private function storedKeyWarning(): ?string
+    {
+        $apiKey = MoneiService::getStoredApiKey();
+        if ($apiKey === '') {
+            return null;
+        }
+
+        return MoneiService::getPaymentMethodList()->isKeyRejected($apiKey) ? $this->failedCallText(PaymentMethodList::KEY_REJECTED) : null;
+    }
+
+    /**
+     * Why the shop cannot ask MONEI with this API key, null when it can.
+     */
+    private function unusableKeyText(string $apiKey): ?string
+    {
+        if ($apiKey === '') {
+            return $this->l('There is no API key here. Enter the keys in the Settings tab or select a shop.');
+        }
+
+        return null;
+    }
+
+    /**
+     * What to tell the merchant when MONEI gave no fresh answer, null when it did.
+     */
+    private function failedCallText(string $result): ?string
+    {
+        if ($result === PaymentMethodList::KEY_REJECTED) {
+            return $this->l('MONEI rejected the API key. Check it in the Settings tab.');
+        }
+        if ($result === PaymentMethodList::NO_ANSWER) {
+            return $this->l('MONEI did not answer. Try again later.');
+        }
+
+        return null;
+    }
+
+    /**
+     * Add the notice for an answer of MONEI: the call failed, or a method is on in the
+     * shop and off in MONEI.
+     *
+     * @param array{result: string, methods: string[], accountId: ?string} $answer
+     * @param array $switches the value of each method switch, by its configuration name
+     */
+    private function warnAboutMethods(array $answer, array $switches): void
+    {
+        $failure = $this->failedCallText($answer['result']);
+        if ($failure !== null) {
+            $this->warning[] = $failure;
+
+            return;
+        }
+
+        $offMethods = [];
+        foreach (self::METHOD_SWITCHES as $switch => $method) {
+            if ($switches[$switch] && !in_array($method, $answer['methods'], true)) {
+                $offMethods[] = $this->getPaymentMethodName($method);
             }
-
-            $availablePaymentMethods = $moneiService->getPaymentMethodsAllowed();
-
-            // If API call fails, allow saving but show warning
-            if (empty($availablePaymentMethods)) {
-                $this->warning[] = $this->l('Unable to validate payment methods with MONEI API. Please ensure your API credentials are correct and the methods are configured in your MONEI dashboard.');
-
-                return $form_values;
-            }
-
-            // Map form fields to MONEI payment method codes
-            $paymentMethodMap = [
-                'MONEI_ALLOW_CARD' => 'card',
-                'MONEI_ALLOW_BIZUM' => 'bizum',
-                'MONEI_ALLOW_APPLE' => 'applePay',
-                'MONEI_ALLOW_GOOGLE' => 'googlePay',
-                'MONEI_ALLOW_PAYPAL' => 'paypal',
-                'MONEI_ALLOW_MULTIBANCO' => 'multibanco',
-                'MONEI_ALLOW_MBWAY' => 'mbway',
-            ];
-
-            $unavailableMethods = [];
-
-            // First, preserve all form values including redirect settings
-            foreach (array_keys($form_values) as $configKey) {
-                $form_values[$configKey] = Tools::getValue($configKey);
-            }
-
-            // Check each enabled payment method
-            foreach ($paymentMethodMap as $configKey => $methodCode) {
-                $isEnabled = Tools::getValue($configKey);
-                $isAvailable = in_array($methodCode, $availablePaymentMethods);
-
-                // Update form_values with the actual submitted value
-                $form_values[$configKey] = $isEnabled;
-
-                // If method is enabled but not available, disable it and add to warning
-                if ($isEnabled && !$isAvailable) {
-                    $methodName = $this->getPaymentMethodName($methodCode);
-                    $unavailableMethods[] = $methodName;
-                    // Override with disabled value
-                    $form_values[$configKey] = 0;
-                }
-            }
-
-            // If any methods are unavailable, show error
-            if (!empty($unavailableMethods)) {
-                $this->warning[] = sprintf(
-                    $this->l('The following payment methods are not available in your MONEI account and have been disabled: %s. Please enable them in your MONEI dashboard first.'),
-                    implode(', ', $unavailableMethods)
-                );
-            }
-
-            // Return the potentially modified form values
-            return $form_values;
-        } catch (Exception $e) {
-            // Log error and allow saving
-            Monei::logWarning('MONEI - validatePaymentMethods - Error: ' . $e->getMessage());
-            $this->warning[] = $this->l('Unable to validate payment methods. Please check your API credentials.');
-
-            return $form_values;
+        }
+        if ($offMethods) {
+            $this->warning[] = sprintf(
+                $this->l('Off in MONEI: %s. Buyers see a method only when it is also on in MONEI. Changed it in MONEI less than a minute ago? Try again in a minute.'),
+                implode(', ', $offMethods)
+            );
         }
     }
 
     /**
-     * Validate API credentials for the enabled environment
+     * Check the submitted credentials. MONEI is asked only when the mode, a key or an
+     * account ID changed. Of its answers, only a rejected new key refuses the save.
      *
      * @param array $form_values
      *
@@ -1288,74 +1353,46 @@ class Monei extends PaymentModule
      */
     protected function validateApiCredentials($form_values)
     {
-        $isProductionMode = Tools::getValue('MONEI_PRODUCTION_MODE');
+        $isProductionMode = (bool) Tools::getValue('MONEI_PRODUCTION_MODE');
+        $accountId = (string) Tools::getValue('MONEI_ACCOUNT_ID');
+        $apiKey = $this->submittedApiKey('MONEI_API_KEY');
+        $testAccountId = (string) Tools::getValue('MONEI_TEST_ACCOUNT_ID');
+        $testApiKey = $this->submittedApiKey('MONEI_TEST_API_KEY');
 
-        if ($isProductionMode === '1' || $isProductionMode === 'on' || $isProductionMode === 1 || $isProductionMode === true) {
-            // Validate production credentials
-            $accountId = Tools::getValue('MONEI_ACCOUNT_ID');
-            $apiKey = $this->submittedApiKey('MONEI_API_KEY');
+        if ($isProductionMode && (empty($accountId) || empty($apiKey))) {
+            return $this->displayError($this->l('Production environment cannot be enabled without valid Account ID and API Key.'));
+        }
+        // Test mode without test credentials is allowed: they can come later.
+        if (!$isProductionMode && empty($testAccountId) !== empty($testApiKey)) {
+            return $this->displayError($this->l('Both Test Account ID and Test API Key must be provided together.'));
+        }
 
-            if (empty($accountId) || empty($apiKey)) {
-                return $this->displayError($this->l('Production environment cannot be enabled without valid Account ID and API Key.'));
-            }
+        $isNewApiKey = $apiKey !== (string) Configuration::get('MONEI_API_KEY');
+        $isNewTestApiKey = $testApiKey !== (string) Configuration::get('MONEI_TEST_API_KEY');
+        $invalidApiKey = $this->l('Invalid production credentials. Please check your Account ID and API Key.');
+        $invalidTestApiKey = $this->l('Invalid test credentials. Please check your Test Account ID and Test API Key.');
 
-            // Test API connection with production credentials
-            if (!$this->testApiConnection($accountId, $apiKey, true)) {
-                return $this->displayError($this->l('Invalid production credentials. Please check your Account ID and API Key.'));
-            }
-        } else {
-            // When switching to test mode (production disabled), validate test credentials
-            $testAccountId = Tools::getValue('MONEI_TEST_ACCOUNT_ID');
-            $testApiKey = $this->submittedApiKey('MONEI_TEST_API_KEY');
+        $hasChanges = $isNewApiKey
+            || $isNewTestApiKey
+            || $isProductionMode !== (bool) Configuration::get('MONEI_PRODUCTION_MODE')
+            || $accountId !== (string) Configuration::get('MONEI_ACCOUNT_ID')
+            || $testAccountId !== (string) Configuration::get('MONEI_TEST_ACCOUNT_ID');
+        $keyInUse = $isProductionMode ? $apiKey : $testApiKey;
+        if (!$hasChanges || empty($keyInUse)) {
+            return true;
+        }
 
-            // Only validate test credentials if they are provided
-            // This allows switching to test mode even if test credentials are not yet configured
-            if (!empty($testAccountId) || !empty($testApiKey)) {
-                // If one is provided, both must be provided
-                if (empty($testAccountId) || empty($testApiKey)) {
-                    return $this->displayError($this->l('Both Test Account ID and Test API Key must be provided together.'));
-                }
+        $answer = MoneiService::getPaymentMethodList()->askOnSave($keyInUse);
+        if ($answer['result'] === PaymentMethodList::KEY_REJECTED && ($isProductionMode ? $isNewApiKey : $isNewTestApiKey)) {
+            return $this->displayError($isProductionMode ? $invalidApiKey : $invalidTestApiKey);
+        }
 
-                // Test API connection with test credentials
-                if (!$this->testApiConnection($testAccountId, $testApiKey, false)) {
-                    return $this->displayError($this->l('Invalid test credentials. Please check your Test Account ID and Test API Key.'));
-                }
-            }
+        $this->warnAboutMethods($answer, $this->getConfigFormGatewaysValues());
+        if ($answer['accountId'] !== null && $answer['accountId'] !== ($isProductionMode ? $accountId : $testAccountId)) {
+            $this->warning[] = $this->l('This Account ID does not belong to the API key. Payments can fail until you correct it.');
         }
 
         return true;
-    }
-
-    /**
-     * Test API connection with given credentials
-     *
-     * @param string $accountId
-     * @param string $apiKey
-     * @param bool $isProduction
-     *
-     * @return bool
-     */
-    protected function testApiConnection($accountId, $apiKey, $isProduction)
-    {
-        try {
-            if (empty($accountId) || empty($apiKey)) {
-                return false;
-            }
-
-            // Create temporary MONEI client with provided credentials
-            $moneiClient = MoneiClientFactory::create($apiKey, MoneiService::getUserAgent());
-
-            // Test the connection by trying to get payment methods for the account
-            // The get() method takes account_id as the first parameter
-            $paymentMethods = $moneiClient->paymentMethods->get($accountId);
-
-            // If we get any response without exception, credentials are valid
-            return $paymentMethods !== null;
-        } catch (Exception $e) {
-            Monei::logWarning('MONEI - API credentials test failed: ' . $e->getMessage());
-
-            return false;
-        }
     }
 
     /**
@@ -1377,14 +1414,13 @@ class Monei extends PaymentModule
             [Connect::class, 'exchange'],
             static function (string $apiKey): int {
                 try {
-                    MoneiClientFactory::create($apiKey, MoneiService::getUserAgent())->paymentMethods->getAllowed();
-
-                    return 200;
-                } catch (Monei\ApiException $e) {
-                    return (int) $e->getCode();
+                    // A connect code works once, so a slow answer gets more time than at the checkout.
+                    $response = MoneiClientFactory::fetchAllowedPaymentMethods($apiKey, MoneiService::getUserAgent(), 35, 10);
                 } catch (Throwable $e) {
                     return 0;
                 }
+
+                return PaymentMethodList::classify($response['status'], $response['body']) === PaymentMethodList::NO_ANSWER ? 0 : $response['status'];
             },
             self::connectBrokerUrl()
         );
@@ -3490,7 +3526,7 @@ class Monei extends PaymentModule
      */
     public function isExpressEnabledFor($location)
     {
-        return PsMonei\Service\Express\ExpressMethodResolver::isLocationEnabled(
+        return ExpressMethodResolver::isLocationEnabled(
             (string) $location,
             (bool) Configuration::get('MONEI_EXPRESS_ENABLED'),
             (string) Configuration::get('MONEI_EXPRESS_LOCATIONS')
@@ -3507,10 +3543,8 @@ class Monei extends PaymentModule
      */
     public function getExpressMethods()
     {
-        // ⚠️ Memoised per request. getPaymentMethodsAllowed() calls the MONEI
-        // API, and this runs from both registerExpressAssets() and
-        // renderExpressContainer() — two blocking outbound requests on every
-        // product, cart and checkout page view once express is on.
+        // Memoised per request: registerExpressAssets() and renderExpressContainer()
+        // both need it.
         if ($this->expressMethodsCache !== null) {
             return $this->expressMethodsCache;
         }
@@ -3528,6 +3562,13 @@ class Monei extends PaymentModule
             }
         }
 
+        $configured = (string) Configuration::get('MONEI_EXPRESS_METHODS');
+        // With no wallet to show, the page must not ask MONEI for the account's methods.
+        $wallets = ExpressMethodResolver::resolve($configured, $allowed, ExpressMethodResolver::SUPPORTED_METHODS);
+        if (!$wallets) {
+            return $this->expressMethodsCache = [];
+        }
+
         try {
             $offered = self::getService('service.monei')->getPaymentMethodsAllowed();
         } catch (Exception $e) {
@@ -3536,11 +3577,7 @@ class Monei extends PaymentModule
             return [];
         }
 
-        return $this->expressMethodsCache = PsMonei\Service\Express\ExpressMethodResolver::resolve(
-            (string) Configuration::get('MONEI_EXPRESS_METHODS'),
-            $allowed,
-            is_array($offered) ? $offered : []
-        );
+        return $this->expressMethodsCache = array_values(array_intersect($wallets, $offered));
     }
 
     /**

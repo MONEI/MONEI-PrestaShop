@@ -29,6 +29,7 @@ class ArchitectureTest extends TestCase
         'src/Service/Monei/ConnectService.php',
         'src/Service/Monei/CallbackVerifier.php',
         'src/Repository/ConfigurationStoreInterface.php',
+        'src/Repository/PaymentMethodStoreInterface.php',
         'src/Service/Agent/AgentSignature.php',
         'src/Service/Agent/AgentRequest.php',
         'src/Service/Agent/AgentRegistration.php',
@@ -41,6 +42,7 @@ class ArchitectureTest extends TestCase
         'src/Service/Order/PaidOrderGuard.php',
         'src/Service/Payment/CheckoutToolsMethods.php',
         'src/Service/Monei/CreateRefusal.php',
+        'src/Service/Monei/PaymentMethodList.php',
     ];
 
     public function testPureClassesReferenceNoGuardedOrPrestaShopClass(): void

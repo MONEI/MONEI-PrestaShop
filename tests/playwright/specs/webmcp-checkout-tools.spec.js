@@ -17,6 +17,12 @@ const {
 } = require('../utils/checkout');
 const { isMethodOffered } = require('../utils/customers');
 const {
+    deleteEntry,
+    seedAccountMethods,
+    sha256,
+    testKeyHash,
+} = require('../utils/payment-methods');
+const {
     deleteConfig,
     mysql,
     orderStateId,
@@ -49,6 +55,7 @@ const {
  * MONEI_E2E_FAKE_KEY=1 (a key MONEI refuses, on a MONEI account): 18 passed, 2
  * skipped, scenario 4 with the MONEI payment page and scenario 6. The card token is
  * real either way, and every other createPayment answer a test needs is routed.
+ * MONEI gives no list of methods to a refused key, so the spec stores one for it.
  *
  * Every test fails on a `console.warn` from monei.js: it means the adapter
  * returned a shape the contract refuses.
@@ -184,11 +191,22 @@ test.afterEach(() => {
 });
 
 test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
+    let refusedKeyHash;
+
     test.beforeAll(() => {
         fixture = addStoreFixture();
+        if (HAS_FAKE_KEY) {
+            refusedKeyHash = testKeyHash(1);
+            seedAccountMethods(refusedKeyHash);
+        }
     });
 
-    test.afterAll(() => removeStoreFixture(fixture));
+    test.afterAll(() => {
+        if (refusedKeyHash) {
+            deleteEntry(refusedKeyHash);
+        }
+        removeStoreFixture(fixture);
+    });
 
     // Bug: the summary differs from what the module charges, so an agent confirms
     // one amount and the buyer pays another. The literals are those of the
@@ -213,15 +231,18 @@ test.describe('WebMCP checkout tools on the PrestaShop checkout', () => {
         expect((await readSummary(page)).testMode).toBe(true);
 
         const liveKeys = ['MONEI_PRODUCTION_MODE', 'MONEI_API_KEY', 'MONEI_ACCOUNT_ID'];
+        const liveKey = 'pk_live_00000000000000000000000000000000';
         const liveTable = snapshotConfig(liveKeys);
         try {
             // A fake live key on the same account: the store must offer MONEI.
+            seedAccountMethods(sha256(liveKey));
             setConfig('MONEI_PRODUCTION_MODE', '1');
-            setConfig('MONEI_API_KEY', 'pk_live_00000000000000000000000000000000');
+            setConfig('MONEI_API_KEY', liveKey);
             setConfig('MONEI_ACCOUNT_ID', process.env.MONEI_TEST_ACCOUNT_ID);
             expect((await readSummary(page)).testMode).toBe(false);
         } finally {
             restoreConfig(liveKeys, liveTable);
+            deleteEntry(sha256(liveKey));
         }
     });
 

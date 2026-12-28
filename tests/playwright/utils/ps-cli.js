@@ -12,11 +12,12 @@ const PS_FOLDER = '/var/www/html';
  * Throws on a non zero exit so a broken fixture fails the test instead of
  * silently leaving the store in the wrong state.
  *
- * @param {string[]} args - Command and arguments
+ * @param {string[]}         args      - Command and arguments
+ * @param {{user?: string}}  [options] - Container user, the image's own by default
  * @return {string} Trimmed stdout
  */
-const exec = (args) =>
-    execFileSync('docker', ['exec', containerName(), ...args], {
+const exec = (args, { user } = {}) =>
+    execFileSync('docker', ['exec', ...(user ? ['-u', user] : []), containerName(), ...args], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         // A container that accepts the command and never answers would otherwise
@@ -224,6 +225,61 @@ const restoreConfig = (names, table) =>
     mysql(
         `SELECT 1 FROM ${table} LIMIT 0; DELETE FROM ps_configuration WHERE name IN ('${names.join("','")}'); INSERT INTO ps_configuration SELECT * FROM ${table}; DROP TABLE ${table};`
     );
+
+const OUTAGE_TAG = 'monei-e2e-outage';
+
+/**
+ * Remove what withMoneiOutage() wrote. Does nothing without an outage.
+ *
+ * ⚠️ Docker mounts /etc/hosts into the container, so it cannot be replaced: write
+ * its content back.
+ */
+const endMoneiOutage = () =>
+    exec(
+        [
+            'sh',
+            '-c',
+            `kept=$(grep -v ${OUTAGE_TAG} /etc/hosts) && printf '%s\\n' "$kept" > /etc/hosts`,
+        ],
+        { user: '0' }
+    );
+
+/**
+ * Run a function while the shop gets no answer from the MONEI API.
+ *
+ * The API host points at 192.0.2.1 (TEST-NET-1), which never answers. An address
+ * that refuses at once, as localhost does, would prove no timeout, so a call from
+ * the container must first fail after the connect limit of 3 s.
+ *
+ * @param {Function} run - What to do during the outage
+ * @return {Promise<*>} What it returns
+ */
+const withMoneiOutage = async (run) => {
+    const factory = '\\PsMonei\\Service\\Monei\\MoneiClientFactory';
+    const host = new URL(
+        psEval(`Module::getInstanceByName('monei'); echo ${factory}::apiBaseUrl();`)
+    ).hostname;
+
+    try {
+        exec(['sh', '-c', `echo '192.0.2.1 ${host} # ${OUTAGE_TAG}' >> /etc/hosts`], { user: '0' });
+        const seconds = Number(
+            psEval(
+                "Module::getInstanceByName('monei'); $start = microtime(true); $seconds = 0;" +
+                    `try { ${factory}::fetchAllowedPaymentMethods('not-a-key', 'monei-e2e'); }` +
+                    'catch (Throwable $e) { $seconds = microtime(true) - $start; } echo $seconds;'
+            )
+        );
+        if (!(seconds > 2.5 && seconds < 4.5)) {
+            throw new Error(
+                `This is no outage: a call to ${host} must fail after about 3 s (0 = it got an answer), and took ${seconds} s.`
+            );
+        }
+
+        return await run();
+    } finally {
+        endMoneiOutage();
+    }
+};
 
 /**
  * Count the agent rows, of every shop, that may stand for an AgentShop enabled at
@@ -462,6 +518,7 @@ module.exports = {
     tunnelUrl,
     console: console_,
     countRegisteredAgentShops,
+    endMoneiOutage,
     exec,
     getConfig,
     getOrderState,
@@ -479,4 +536,5 @@ module.exports = {
     snapshotConfig,
     uninstallModule,
     upgradeModule,
+    withMoneiOutage,
 };

@@ -74,6 +74,26 @@ Experience the module in action: [PrestaShop Demo Store](https://prestashop-demo
 - Payment status history tracking
 - Admin order messages for payment events
 
+## Upgrading to 2.6.0
+
+**Check your API key.** The module now checks the API key when it reads the payment
+methods. If MONEI rejects the key, the checkout shows no MONEI methods until you
+correct it. Other payment methods keep working. After the upgrade, open the
+**Payment methods** tab and click **Refresh payment methods**. The page then shows
+which methods are on in MONEI, or tells you to check the key.
+
+Three more changes:
+
+- Saving the settings no longer turns a payment method off. A method that is on in
+  the shop and off in MONEI stays on in the settings, but buyers do not see it. When
+  you change a key or a method, a notice names these methods. The upgrade does not
+  turn on a method that an earlier version turned off, so check your methods.
+- The shop stores the list of payment methods. A change in MONEI shows in the shop
+  within about 5 minutes, or sooner after a refresh. If MONEI does not answer, the
+  checkout uses the last list for up to 1 hour.
+- You can save the settings when MONEI does not answer. An Account ID that does not
+  belong to the API key gives a warning and no longer stops the save.
+
 ## Upgrading to 2.4.0
 
 AI agent sales are **off** after upgrading. Nothing changes for agents until you
@@ -301,7 +321,10 @@ monei/
 
 1. **Connect the shop** in PrestaShop admin → Modules → MONEI → Settings → **Connect with MONEI** (see below), or enter API keys from [MONEI Dashboard → Settings → API Access](https://dashboard.monei.com/settings/api)
 2. **Test mode**: turn **Real environment** off for test payments. A connect never switches a shop with a Live key to test mode
-4. **Payment methods**: Enable/disable specific payment methods as needed
+4. **Payment methods**: Enable/disable specific payment methods as needed. Buyers
+   see a method only when it is on in MONEI and in the shop. A change in MONEI shows
+   in the shop within about 5 minutes. To show it sooner, click **Refresh payment
+   methods** on the **Payment methods** tab
 5. **Webhook URL**: Configure in MONEI Dashboard for real-time notifications
 
 ### Connect with MONEI
@@ -315,8 +338,8 @@ active until you revoke it in the MONEI Dashboard. Guide:
 
 - The shop needs a public HTTPS address. Otherwise the panel shows **Use manual
   keys**, and the key fields stay open.
-- Connect, Disconnect and every settings save need **configure** on the MONEI
-  module and **edit** on Modules.
+- Connect, Disconnect, **Refresh payment methods** and every settings save need
+  **configure** on the MONEI module and **edit** on Modules.
 - Callbacks: a connected (`mk_`) key verifies the `v2` signature with its signing
   secret, or fetches the payment from MONEI. A manual `pk_` key verifies `v1`, then
   fetches the payment.
@@ -491,7 +514,11 @@ public function hookActionMoneiAfterOrderCreate($params)
    - Verify PHP version compatibility
 
 2. **Payment methods not showing**
-   - Verify API credentials
+   - Verify API credentials. When MONEI rejects the API key, the module settings show
+     a warning, and the checkout stops showing MONEI methods, at the latest 1 hour
+     after the last good answer
+   - Click **Refresh payment methods** on the **Payment methods** tab: it shows which
+     methods are on in MONEI
    - Check payment method configuration
    - Ensure customer country/currency is supported
 

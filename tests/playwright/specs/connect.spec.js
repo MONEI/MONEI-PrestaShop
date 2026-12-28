@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { test, expect } = require('../utils/test');
 const { login, moduleConfigureUrl, openModuleConfiguration } = require('../utils/admin');
 const { ADMIN_PATH, baseUrl } = require('../utils/env');
+const { deleteEntry, readRow, seedFreshEntry, testKeyHash } = require('../utils/payment-methods');
 const {
     countRegisteredAgentShops,
     getConfig,
@@ -76,6 +77,9 @@ const credentialsDigest = () =>
         .createHash('sha256')
         .update(JSON.stringify(CREDENTIALS.map(getConfig)))
         .digest('hex');
+
+// No account has only this method, so a call to MONEI changes the entry.
+const SEEDED_LIST = { methods: ['e2e'], cardBrands: [] };
 
 /**
  * Keep configuration values, to put them back after a test changes them.
@@ -224,6 +228,27 @@ test.describe('Connect with MONEI', () => {
         expect(landings[0]).toMatch(/login/i);
         expect(landings.slice(1)).toEqual(['200 refused', '200 refused']);
         expect(credentialsDigest(), 'credentials unchanged').toBe(before);
+    });
+
+    test('a refresh without the admin check makes no call', async ({ page, playwright }) => {
+        const keyHash = testKeyHash(1);
+        const entry = seedFreshEntry(keyHash, SEEDED_LIST);
+
+        try {
+            // The session keeps the shop of this page: "all shops" has no key to call with.
+            await openModuleConfiguration(page);
+            const landings = await postWithoutTheAdminCheck(
+                page,
+                playwright,
+                'submitMoneiRefreshMethods'
+            );
+
+            expect(landings[0]).toMatch(/login/i);
+            expect(landings.slice(1)).toEqual(['200 refused', '200 refused']);
+            expect(readRow(keyHash)).toEqual(entry);
+        } finally {
+            deleteEntry(keyHash);
+        }
     });
 
     test('a forged state on the callback is refused and a stored state stays', async ({ page }) => {
@@ -582,17 +607,17 @@ test.describe('Connect with MONEI', () => {
         }
     });
 
-    test('an employee without edit on Modules or configure on MONEI can neither connect nor disconnect', async ({
+    test('an employee without edit on Modules or configure on MONEI can neither connect, disconnect nor refresh', async ({
         browser,
     }) => {
         // ⚠️ PrestaShop 9 runs getContent for read access on Modules alone.
         const [idProfile, idEmployee] = createLimitedEmployee().split('\n').pop().split(',');
-        const restore = keep([
-            'MONEI_TEST_ACCOUNT_ID',
-            'MONEI_TEST_API_KEY',
-            'MONEI_TEST_SIGNING_SECRET',
-        ]);
-        setConfig('MONEI_TEST_API_KEY', 'mk_test_e2e_not_a_key');
+        const restore = keep([...CREDENTIALS, 'MONEI_SIGNING_SECRET', 'MONEI_TEST_SIGNING_SECRET']);
+        // Live is connected and Test keeps its key: with a key that MONEI refuses, a
+        // refresh that gets through would leave the entry as it is.
+        Object.entries(FAKE_LIVE).forEach(([key, value]) => setConfig(key, value));
+        const keyHash = testKeyHash(1);
+        const entry = seedFreshEntry(keyHash, SEEDED_LIST);
         const context = await browser.newContext({ baseURL: baseUrl() });
         const page = await context.newPage();
 
@@ -604,17 +629,24 @@ test.describe('Connect with MONEI', () => {
                 ['no configure on MONEI', true, false],
             ]) {
                 setLimitedRights(idProfile, editModules, configureMonei);
-                await page.goto(configureUrlFor(idEmployee), { waitUntil: 'domcontentloaded' });
+                await page.goto(`${configureUrlFor(idEmployee)}&setShopContext=s-1`, {
+                    waitUntil: 'domcontentloaded',
+                });
                 const token = PS8
                     ? ''
                     : await page.locator('input[name="monei_form_token"]').first().inputValue();
                 // The connected shop shows Disconnect to an admin.
-                await expect(page.locator('#monei-connect, #monei-disconnect'), rights).toHaveCount(
-                    0
-                );
+                await expect(
+                    page.locator('#monei-connect, #monei-disconnect, #monei-refresh-methods'),
+                    rights
+                ).toHaveCount(0);
                 const states = stateRows();
                 const credentials = credentialsDigest();
-                for (const submit of ['submitMoneiConnect', 'submitMoneiDisconnect']) {
+                for (const submit of [
+                    'submitMoneiConnect',
+                    'submitMoneiDisconnect',
+                    'submitMoneiRefreshMethods',
+                ]) {
                     const response = await page.request.post(page.url(), {
                         form: { [submit]: '1', monei_form_token: token },
                         maxRedirects: 0,
@@ -629,18 +661,22 @@ test.describe('Connect with MONEI', () => {
                     expect(credentialsDigest(), `${rights}, ${submit}: credentials unchanged`).toBe(
                         credentials
                     );
+                    expect(readRow(keyHash), `${rights}, ${submit}: no call`).toEqual(entry);
                 }
             }
 
             expect(outcomes).toEqual({
                 'read-only Modules: submitMoneiConnect': '200 refused',
                 'read-only Modules: submitMoneiDisconnect': '200 refused',
+                'read-only Modules: submitMoneiRefreshMethods': '200 refused',
                 'no configure on MONEI: submitMoneiConnect': '200 refused',
                 'no configure on MONEI: submitMoneiDisconnect': '200 refused',
+                'no configure on MONEI: submitMoneiRefreshMethods': '200 refused',
             });
         } finally {
             await context.close();
             restore();
+            deleteEntry(keyHash);
             psEval(
                 `(new Employee(${idEmployee}))->delete(); (new Profile(${idProfile}))->delete();`
             );

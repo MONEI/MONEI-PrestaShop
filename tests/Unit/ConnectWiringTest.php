@@ -210,13 +210,15 @@ class ConnectWiringTest extends TestCase
     }
 
     /**
-     * Bug: a new key is tested on the client of the stored key, or a working switch is
-     * lost to an Apple Pay error, or Apple Pay registers with the old key.
+     * Bug: a new key is tested with the stored key, a slow answer or a 200 without a
+     * list of methods decides about it, a working switch is lost to an Apple Pay error,
+     * or Apple Pay registers with the old key.
      */
     public function testTheSwitchTestsAndRegistersOnAFreshClientOfTheNewKey(): void
     {
         $this->assertStringContainsString(
-            'MoneiClientFactory::create($apiKey,MoneiService::getUserAgent())->paymentMethods->getAllowed();',
+            'try{$response=MoneiClientFactory::fetchAllowedPaymentMethods($apiKey,MoneiService::getUserAgent(),35,10);}catch(Throwable$e){return0;}'
+            . 'returnPaymentMethodList::classify($response[\'status\'],$response[\'body\'])===PaymentMethodList::NO_ANSWER?0:$response[\'status\'];',
             $this->method(self::MODULE, 'connectService')
         );
         $this->assertMatchesRegularExpression(
@@ -224,6 +226,21 @@ class ConnectWiringTest extends TestCase
             $this->method(self::MODULE, 'afterConnectSwitch')
         );
         $this->assertBefore('->complete(', '->afterConnectSwitch(', $this->code(self::CALLBACK), 'store before Apple Pay');
+    }
+
+    /**
+     * Bug: an outage holds the checkout for the 35 s and 10 s of the SDK, a redirect
+     * starts a second call with its own limit, or a 400 is thrown as "no answer".
+     */
+    public function testTheListOfMethodsIsFetchedWithShortLimits(): void
+    {
+        $fetch = $this->method('src/Service/Monei/MoneiClientFactory.php', 'fetchAllowedPaymentMethods');
+
+        $this->assertStringContainsString('int$timeout=5,int$connectTimeout=3)', $fetch);
+        $this->assertStringContainsString(
+            "['timeout'=>\$timeout,'connect_timeout'=>\$connectTimeout,'http_errors'=>false,'allow_redirects'=>false,]",
+            $fetch
+        );
     }
 
     /**

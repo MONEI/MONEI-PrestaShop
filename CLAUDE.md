@@ -131,6 +131,8 @@ Tables (prefixed with `monei2_`):
   Kept on uninstall, so a later erasure can still reach the MONEI customers
 - `monei2_agent_checkout`, `monei2_agent_attempt`: agent checkouts and their
   payment attempts (see Agent Seller)
+- `monei2_payment_methods`: the payment methods that are on in MONEI, one row per
+  API key, under its SHA-256 hash (see Payment Methods List)
 
 ⚠️ The `status` columns of `monei2_payment` and `monei2_history` are ENUMs, and
 the connection runs in strict SQL mode: a MONEI status the ENUM does not list
@@ -182,6 +184,25 @@ $paymentService = Monei::getService('monei.service.payment');
   the `group[]` values: neither stock theme puts `id_product_attribute` in the
   product form, and some themes have no details block.
   `ExpressCartService::resolveCombination()` decides on the server.
+
+### Payment Methods List
+
+- Read and refresh the list only through `PaymentMethodList`, from the static
+  `MoneiService::getPaymentMethodList()`. It is pure and holds all timing rules; the
+  SQL is in `PaymentMethodStore`. No public method of it throws.
+- The checkout (`forCheckout()`) asks MONEI again after 5 minutes. When MONEI does
+  not answer or rejects the key, the last good list stays usable until it is 1 hour
+  old. A page that can show no MONEI method must not read the list: the read can
+  call MONEI.
+- After no answer, the next checkout call waits 30 s. After a rejected key it waits
+  5 minutes, or 1 hour without a usable list. The refresh button skips each wait.
+- The refresh button (`ask()`) always asks MONEI. A settings save calls
+  `askOnSave()` only when the mode, a key, an account ID or a method switch changed.
+- ⚠️ Never call the SDK's `getAllowed()`: it throws for the whole list when one
+  method is not in its enum. The one HTTP call is
+  `MoneiClientFactory::fetchAllowedPaymentMethods()`.
+- ⚠️ The module never changes a method switch (`MONEI_ALLOW_*`). It only shows a
+  notice when a method is on in the shop and off in MONEI.
 
 ### Customers API
 
@@ -317,5 +338,5 @@ in a container rather than forcing `PHP_CS_FIXER_IGNORE_ENV`.
 ## Version Compatibility
 - PHP: ≥7.4 (composer platform configured)
 - PrestaShop: ≥8.0 (minimum supported version)
-- MONEI PHP SDK: ^2.13
+- MONEI PHP SDK: ^2.18.3
 - Build tools: Yarn 4.5.0 (packageManager field enforced)

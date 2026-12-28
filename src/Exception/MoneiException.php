@@ -13,7 +13,6 @@ class MoneiException extends \Exception
     const MONEI_CLIENT_NOT_INITIALIZED = 106;
     const PAYMENT_REQUEST_NOT_VALID = 107;
     const ORDER_NOT_FOUND = 108;
-    const MONEI_ACCOUNT_ID_IS_EMPTY = 109;
     const MONEI_ACCOUNT_INFORMATION_NOT_FOUND = 110;
     const INVALID_JSON_RESPONSE = 111;
     const INVALID_CRYPTO_HASH = 112;

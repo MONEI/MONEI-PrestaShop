@@ -103,6 +103,14 @@
 
                     <!-- PAYMENT METHODS CONFIGURATION -->
                     <div class="tab-pane" id="panel-conf-2">
+                        {if $monei_connect.canChange}
+                        <div class="panel">
+                            <form method="post" action="{$monei_connect.action|escape:'html':'UTF-8'}">
+                                <input type="hidden" name="monei_form_token" value="{$monei_connect.token|escape:'html':'UTF-8'}">
+                                <button type="submit" name="submitMoneiRefreshMethods" value="1" id="monei-refresh-methods" class="btn btn-default">{l s='Refresh payment methods' mod='monei'}</button>
+                            </form>
+                        </div>
+                        {/if}
                         {$helper_form_2} {* HelperForm, no escaping *}
                     </div>
 

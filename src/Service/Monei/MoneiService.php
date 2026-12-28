@@ -25,6 +25,7 @@ use PsMonei\Repository\MoneiCustomerCardRepository;
 use PsMonei\Repository\MoneiHistoryRepository;
 use PsMonei\Repository\MoneiPaymentRepository;
 use PsMonei\Repository\MoneiRefundRepository;
+use PsMonei\Repository\PaymentMethodStore;
 
 class MoneiService
 {
@@ -42,17 +43,8 @@ class MoneiService
     /** @var bool */
     private $isLastCreateRefused = false;
 
-    /**
-     * Static cache of payment methods to avoid repeated API calls within a single request
-     *
-     * @var array<string, array{data: array, timestamp: int}>
-     */
-    private static $paymentMethodsCache = [];
-
-    /**
-     * Cache lifetime in seconds (1 minute)
-     */
-    private const CACHE_LIFETIME = 60;
+    /** @var PaymentMethodList|null */
+    private static $paymentMethodList;
 
     public function __construct(
         LegacyContext $legacyContext,
@@ -87,14 +79,46 @@ class MoneiService
         );
     }
 
-    public function getMoneiClient()
+    /**
+     * The payment methods that are on in MONEI, one list object for the request.
+     *
+     * Static: a service container that cannot be built must not stop a settings save.
+     */
+    public static function getPaymentMethodList(): PaymentMethodList
     {
-        if ((bool) \Configuration::get('MONEI_PRODUCTION_MODE')) {
-            $apiKey = \Configuration::get('MONEI_API_KEY');
-        } else {
-            $apiKey = \Configuration::get('MONEI_TEST_API_KEY');
+        if (self::$paymentMethodList === null) {
+            self::$paymentMethodList = new PaymentMethodList(
+                new PaymentMethodStore(),
+                static function (string $apiKey): array {
+                    return MoneiClientFactory::fetchAllowedPaymentMethods($apiKey, self::getUserAgent());
+                },
+                'time',
+                [\Monei::class, 'logWarning']
+            );
         }
 
+        return self::$paymentMethodList;
+    }
+
+    /**
+     * The stored API key of the current mode, in the current shop context.
+     */
+    public static function getStoredApiKey(): string
+    {
+        return (string) \Configuration::get(\Configuration::get('MONEI_PRODUCTION_MODE') ? 'MONEI_API_KEY' : 'MONEI_TEST_API_KEY');
+    }
+
+    /**
+     * The stored account ID of the current mode, in the current shop context.
+     */
+    public static function getStoredAccountId(): string
+    {
+        return (string) \Configuration::get(\Configuration::get('MONEI_PRODUCTION_MODE') ? 'MONEI_ACCOUNT_ID' : 'MONEI_TEST_ACCOUNT_ID');
+    }
+
+    public function getMoneiClient()
+    {
+        $apiKey = self::getStoredApiKey();
         if (!$apiKey) {
             throw new MoneiException('Monei client not initialized.', MoneiException::MONEI_CLIENT_NOT_INITIALIZED);
         }
@@ -103,64 +127,13 @@ class MoneiService
     }
 
     /**
-     * Get full payment methods response from MONEI API
+     * The payment methods that are on in MONEI for the key of the current mode.
      *
-     * @return \Monei\Model\PaymentMethods|null
+     * @return string[]
      */
-    public function getPaymentMethodsResponse()
-    {
-        // Initialize accountId outside try block so it's available in catch
-        $accountId = null;
-
-        try {
-            $moneiClient = $this->getMoneiClient();
-
-            if ((bool) \Configuration::get('MONEI_PRODUCTION_MODE')) {
-                $accountId = \Configuration::get('MONEI_ACCOUNT_ID');
-            } else {
-                $accountId = \Configuration::get('MONEI_TEST_ACCOUNT_ID');
-            }
-
-            if (!$accountId) {
-                throw new MoneiException('Monei account id is not set.', MoneiException::MONEI_ACCOUNT_ID_IS_EMPTY);
-            }
-
-            // Create cache key based on account ID
-            $cacheKey = $accountId . '_response';
-            $currentTime = time();
-
-            // Return from static cache if already fetched and not expired
-            if (isset(self::$paymentMethodsCache[$cacheKey])
-                    && ($currentTime - self::$paymentMethodsCache[$cacheKey]['timestamp'] < self::CACHE_LIFETIME)) {
-                return self::$paymentMethodsCache[$cacheKey]['data'];
-            }
-
-            $moneiAccountInformation = $moneiClient->paymentMethods->get($accountId);
-
-            // Store in static cache with timestamp
-            self::$paymentMethodsCache[$cacheKey] = [
-                'data' => $moneiAccountInformation,
-                'timestamp' => $currentTime,
-            ];
-
-            return $moneiAccountInformation;
-        } catch (\Exception $e) {
-            $errorMessage = $this->extractErrorMessage($e);
-
-            \Monei::logWarning('[MONEI] Get payment methods failed [account_id=' . ($accountId ?: 'unknown') . ', error=' . $errorMessage . ']');
-
-            return null;
-        }
-    }
-
     public function getPaymentMethodsAllowed()
     {
-        $response = $this->getPaymentMethodsResponse();
-        if ($response) {
-            return $response->getPaymentMethods();
-        }
-
-        return [];
+        return $this->getCheckoutList()['methods'];
     }
 
     /**
@@ -170,36 +143,25 @@ class MoneiService
      */
     public function getAvailableCardBrands(): array
     {
-        try {
-            $response = $this->getPaymentMethodsResponse();
-            if (!$response) {
-                return $this->getDefaultCardBrands();
-            }
+        $brands = $this->getCheckoutList()['cardBrands'];
 
-            $metadata = $response->getMetadata();
-            if (!$metadata) {
-                return $this->getDefaultCardBrands();
-            }
+        // Normalize brands to lowercase for consistency
+        return $brands ? array_map('strtolower', $brands) : $this->getDefaultCardBrands();
+    }
 
-            $card = $metadata->getCard();
-            if (!$card) {
-                return $this->getDefaultCardBrands();
-            }
+    /**
+     * @return array{methods: string[], cardBrands: string[]}
+     */
+    private function getCheckoutList(): array
+    {
+        $apiKey = self::getStoredApiKey();
 
-            $brands = $card->getBrands();
-            if (!$brands || empty($brands)) {
-                return $this->getDefaultCardBrands();
-            }
-
-            // Normalize brands to lowercase for consistency
-            return array_map('strtolower', $brands);
-        } catch (\Exception $e) {
-            $errorMessage = $this->extractErrorMessage($e);
-
-            \Monei::logWarning('[MONEI] Get available card brands failed [error=' . $errorMessage . ']');
-
-            return $this->getDefaultCardBrands();
+        // The payment components need the account ID, so a shop without one offers nothing.
+        if ($apiKey === '' || self::getStoredAccountId() === '') {
+            return ['methods' => [], 'cardBrands' => []];
         }
+
+        return self::getPaymentMethodList()->forCheckout($apiKey);
     }
 
     /**
