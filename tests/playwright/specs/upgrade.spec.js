@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('../utils/test');
+const { goToPaymentStep } = require('../utils/checkout');
+const { TABLE } = require('../utils/payment-methods');
 const {
     deleteConfig,
     getConfig,
@@ -254,6 +256,49 @@ test.describe('upgrade to 2.4.0', () => {
         } finally {
             mysql('UPDATE ps_shop SET active = 1 WHERE id_shop = 2;');
             restoreSetAside();
+        }
+    });
+});
+
+test.describe('upgrade to 2.6.0', () => {
+    // Bug caught: only a fresh install gets the table, and an upgraded shop asks MONEI
+    // for the payment methods on every checkout.
+    test('creates the payment methods table', async () => {
+        try {
+            setInstalledVersion('2.5.1');
+            mysql(`DROP TABLE IF EXISTS ${TABLE};`);
+            expect(tableExists(TABLE), `${TABLE} should start dropped`).toBe(false);
+
+            upgradeModule();
+
+            expect(tableExists(TABLE), `${TABLE} should be created by the upgrade`).toBe(true);
+            expect(installedVersion()).not.toBe('2.5.1');
+        } finally {
+            if (!tableExists(TABLE)) {
+                setInstalledVersion('2.5.1');
+                upgradeModule();
+            }
+        }
+    });
+
+    // Bug caught: files deployed before the upgrade ran hide MONEI, or break the
+    // checkout.
+    test('the checkout shows MONEI methods before the upgrade creates the table', async ({
+        page,
+    }) => {
+        try {
+            mysql(`DROP TABLE IF EXISTS ${TABLE};`);
+
+            await goToPaymentStep(page);
+
+            await expect(
+                page.locator('input[name="payment-option"][data-module-name^="monei-"]').first()
+            ).toBeAttached();
+            expect(tableExists(TABLE), 'the page ran without the table').toBe(false);
+        } finally {
+            setInstalledVersion('2.5.1');
+            upgradeModule();
+            expect(tableExists(TABLE), `${TABLE} should be back`).toBe(true);
         }
     });
 });

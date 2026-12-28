@@ -67,6 +67,13 @@ without one.
 `beforeAll` fails, not skips, when a shop lacks its key or is already
 registered; it then leaves every registration as it is.
 
+`payment-methods-cache.spec.js` needs the same two shops and Connect test keys, and
+no registered AgentShop: its `beforeAll` fails otherwise. It writes to `/etc/hosts` of
+the container to stop the answers of MONEI, and removes the line afterwards. It copies
+the configuration to `ps_e2e_config_*` tables and puts it back after each test. When a
+run was stopped, restore the rows from these tables before you drop them: they can
+hold the only copy of the Connect keys.
+
 ## WebMCP checkout tools specs
 
 `webmcp-checkout-tools.spec.js` runs only in the `webmcp` project, which starts
@@ -80,6 +87,9 @@ It uses the released monei.js. Set `MONEI_JS_LOCAL` to a monei.js build file to
 test a change that is not released yet. Set `MONEI_E2E_FAKE_KEY=1` when the store
 has a key that MONEI refuses: the row that opens the MONEI payment page and the
 row that pays a test order then skip. The second one also needs an HTTPS store.
+MONEI gives no list of payment methods to such a key, and the checkout then shows
+no MONEI method. So the spec stores the methods of the test account for that key,
+and deletes them afterwards.
 
 ## 3D Secure needs a public HTTPS store
 
@@ -144,6 +154,7 @@ ones, and never commit a credential — `.env` and `.fixtures.json` are gitignor
 | `utils/ps-cli.js` | Everything that talks to the container: console, PHP eval, MySQL |
 | `utils/fixtures.js` | Reads and writes `.fixtures.json` |
 | `utils/customers.js` | MONEI client calls through PHP: customers, payments, offered methods |
+| `utils/payment-methods.js` | Reads and seeds the stored payment methods, one entry per API key |
 | `utils/test.js` | The `test` fixture: dev `monei.js` on a dev-API store, ngrok header |
 | `specs/` | The specs themselves |
 

@@ -111,6 +111,17 @@ $sql[] = 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'monei2_agent_attempt` (
     PRIMARY KEY (`checkout_id`, `attempt`)
 ) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8;';
 
+// The MONEI payment methods of each API key, under the SHA-256 of the key. Times are Unix seconds.
+$sql[] = 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'monei2_payment_methods` (
+    `key_hash` CHAR(64) CHARACTER SET ascii NOT NULL,
+    `list` TEXT DEFAULT NULL,
+    `answered_at` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `result` VARCHAR(16) DEFAULT NULL,
+    `started_at` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `next_call_at` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    PRIMARY KEY (`key_hash`)
+) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8;';
+
 // Execute SQL queries
 foreach ($sql as $query) {
     if (Db::getInstance()->execute($query) === false) {

@@ -30,6 +30,31 @@ final class MoneiClientFactory
     }
 
     /**
+     * Ask which payment methods are on in MONEI for an API key.
+     *
+     * ⚠️ Not the SDK's getAllowed(): it throws for the whole list when one method is
+     * not in its enum.
+     *
+     * @return array{status: int, body: string}
+     *
+     * @throws \Throwable on a network error
+     */
+    public static function fetchAllowedPaymentMethods(string $apiKey, string $userAgent, int $timeout = 5, int $connectTimeout = 3): array
+    {
+        $response = (new \Monei\Internal\GuzzleHttp\Client())->send(
+            self::create($apiKey, $userAgent)->paymentMethods->getAllowedRequest(),
+            [
+                'timeout' => $timeout,
+                'connect_timeout' => $connectTimeout,
+                'http_errors' => false,
+                'allow_redirects' => false,
+            ]
+        );
+
+        return ['status' => $response->getStatusCode(), 'body' => (string) $response->getBody()];
+    }
+
+    /**
      * MONEI_API_ENVIRONMENT=dev (a constant, else an environment variable) opts
      * into the MONEI dev stack, where the dev Connect keys live.
      */

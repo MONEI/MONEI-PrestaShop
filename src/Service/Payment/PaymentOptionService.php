@@ -15,8 +15,6 @@ class PaymentOptionService
     private $configuration;
     private $context;
 
-    private $paymentMethodsAllowed = [];
-    private $availableCardBrands = [];
     private $currencyIsoCode;
     private $countryIsoCode;
     private $paymentOptions;
@@ -77,9 +75,6 @@ class PaymentOptionService
 
     public function getPaymentOptions(): ?array
     {
-        $this->paymentMethodsAllowed = $this->moneiService->getPaymentMethodsAllowed();
-        $this->availableCardBrands = $this->moneiService->getAvailableCardBrands();
-
         $this->currencyIsoCode = $this->context->currency->iso_code;
         $this->countryIsoCode = $this->context->country->iso_code;
 
@@ -120,21 +115,14 @@ class PaymentOptionService
             return false;
         }
 
-        if (!isset($this->paymentMethodsAllowed)) {
-            // If the payment methods are not found, we allow the payment method
-            return true;
-        }
-
-        if (!in_array($paymentMethod, $this->paymentMethodsAllowed)) {
+        if ($paymentMethod === PaymentPaymentMethod::METHOD_BIZUM && $this->countryIsoCode !== 'ES') {
             return false;
-        }
-
-        if ($paymentMethod === PaymentPaymentMethod::METHOD_BIZUM) {
-            return $this->countryIsoCode === 'ES';
-        } elseif ($paymentMethod === PaymentPaymentMethod::METHOD_MULTIBANCO || $paymentMethod === PaymentPaymentMethod::METHOD_MBWAY) {
-            return $this->countryIsoCode === 'PT';
-        } elseif ($paymentMethod === PaymentPaymentMethod::METHOD_KLARNA) {
-            return in_array($this->countryIsoCode, ['AT', 'BE', 'CH', 'DE', 'DK', 'ES', 'FI', 'FR', 'GB', 'IT', 'NL', 'NO', 'SE']);
+        } elseif (($paymentMethod === PaymentPaymentMethod::METHOD_MULTIBANCO || $paymentMethod === PaymentPaymentMethod::METHOD_MBWAY)
+            && $this->countryIsoCode !== 'PT') {
+            return false;
+        } elseif ($paymentMethod === PaymentPaymentMethod::METHOD_KLARNA
+            && !in_array($this->countryIsoCode, ['AT', 'BE', 'CH', 'DE', 'DK', 'ES', 'FI', 'FR', 'GB', 'IT', 'NL', 'NO', 'SE'])) {
+            return false;
         }
 
         if ($paymentMethod === 'applePay' && !$this->isSafariBrowser()) {
@@ -143,7 +131,8 @@ class PaymentOptionService
             return false;
         }
 
-        return true;
+        // Last: this can call MONEI, and a page that can show no MONEI method must not.
+        return in_array($paymentMethod, $this->moneiService->getPaymentMethodsAllowed());
     }
 
     private function getCardPaymentOption()
@@ -153,10 +142,11 @@ class PaymentOptionService
             $smarty = $this->context->smarty;
 
             // Use dynamic cardlogos controller to show multiple brand icons
+            $availableCardBrands = $this->moneiService->getAvailableCardBrands();
             $logoUrl = $this->getIconPath('card'); // Default fallback
-            if (!empty($this->availableCardBrands)) {
+            if (!empty($availableCardBrands)) {
                 $logoUrl = $this->context->link->getModuleLink('monei', 'cardlogos', [
-                    'brands' => implode(',', $this->availableCardBrands),
+                    'brands' => implode(',', $availableCardBrands),
                 ]);
             }
 
@@ -164,7 +154,7 @@ class PaymentOptionService
                 'name' => 'card',
                 'logo' => $logoUrl,
                 'binary' => false,
-                'availableCardBrands' => $this->availableCardBrands,
+                'availableCardBrands' => $availableCardBrands,
             ];
 
             if ($this->configuration->get('MONEI_CARD_WITH_REDIRECT')) {
@@ -209,11 +199,12 @@ class PaymentOptionService
             // Get current customer cards (not expired ones)
             $activeCustomerCards = $this->moneiCustomerCardRepository->getActiveCustomerCards($customer->id);
             if ($activeCustomerCards) {
+                $availableCardBrands = $this->moneiService->getAvailableCardBrands();
                 foreach ($activeCustomerCards as $customerCard) {
                     $cardBrand = strtolower($customerCard->getBrand());
 
                     // Skip cards with brands that are no longer supported
-                    if (!in_array($cardBrand, $this->availableCardBrands)) {
+                    if (!in_array($cardBrand, $availableCardBrands)) {
                         continue;
                     }
 
@@ -390,7 +381,7 @@ class PaymentOptionService
         $brandLower = strtolower($brand);
 
         // Check if brand is available in the merchant's account
-        if (!in_array($brandLower, $this->availableCardBrands)) {
+        if (!in_array($brandLower, $this->moneiService->getAvailableCardBrands())) {
             // Return generic card icon if brand is not available
             return \Media::getMediaPath(_PS_MODULE_DIR_ . 'monei/views/img/payments/cards.svg');
         }
@@ -414,7 +405,7 @@ class PaymentOptionService
     public function getCardBrandsHtml(): string
     {
         $html = '';
-        foreach ($this->availableCardBrands as $brand) {
+        foreach ($this->moneiService->getAvailableCardBrands() as $brand) {
             $iconPath = $this->getCardBrandIconPath($brand);
             $brandName = ucfirst($brand);
             $html .= '<img src="' . $iconPath . '" alt="' . $brandName . '" style="height: 24px; margin-right: 5px;" loading="lazy" />';
@@ -436,8 +427,9 @@ class PaymentOptionService
         // In a future enhancement, we could generate SVGs on the fly
 
         // Check if we have all the common brands (Visa, Mastercard)
-        $hasVisa = in_array('visa', $this->availableCardBrands);
-        $hasMastercard = in_array('mastercard', $this->availableCardBrands);
+        $availableCardBrands = $this->moneiService->getAvailableCardBrands();
+        $hasVisa = in_array('visa', $availableCardBrands);
+        $hasMastercard = in_array('mastercard', $availableCardBrands);
 
         // If we have the two most common brands, use the generic logo
         if ($hasVisa && $hasMastercard) {
@@ -445,8 +437,8 @@ class PaymentOptionService
         }
 
         // Otherwise, try to use the first available brand's icon
-        if (!empty($this->availableCardBrands)) {
-            return $this->getCardBrandIconPath($this->availableCardBrands[0]);
+        if (!empty($availableCardBrands)) {
+            return $this->getCardBrandIconPath($availableCardBrands[0]);
         }
 
         // Fallback to generic card icon
