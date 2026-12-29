@@ -321,11 +321,11 @@ monei/
 
 1. **Connect the shop** in PrestaShop admin → Modules → MONEI → Settings → **Connect with MONEI** (see below), or enter API keys from [MONEI Dashboard → Settings → API Access](https://dashboard.monei.com/settings/api)
 2. **Test mode**: turn **Real environment** off for test payments. A connect never switches a shop with a Live key to test mode
-4. **Payment methods**: Enable/disable specific payment methods as needed. Buyers
+3. **Payment methods**: Enable/disable specific payment methods as needed. Buyers
    see a method only when it is on in MONEI and in the shop. A change in MONEI shows
    in the shop within about 5 minutes. To show it sooner, click **Refresh payment
    methods** on the **Payment methods** tab
-5. **Webhook URL**: Configure in MONEI Dashboard for real-time notifications
+4. **Webhook URL**: Configure in MONEI Dashboard for real-time notifications
 
 ### Connect with MONEI
 
