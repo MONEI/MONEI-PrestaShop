@@ -39,9 +39,9 @@ final class CallbackVerifier
     private const WINDOW = 60;
     /**
      * The statuses an unsigned callback may move a payment to, by the status stored
-     * for it. Only statuses MONEI sends callbacks for (payments-service
-     * handleCallback.ts), and only forward: a replay of a status already processed
-     * changes nothing, such as a SUCCEEDED for an order the merchant cancelled since.
+     * for it. Only statuses MONEI sends callbacks for (never EXPIRED), and only
+     * forward: a replay of a status already processed changes nothing, such as a
+     * SUCCEEDED for an order the merchant cancelled since.
      * PAID_OUT counts as SUCCEEDED: its SUCCEEDED callback, or the payment row, can
      * be lost.
      */

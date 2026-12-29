@@ -78,7 +78,7 @@ class ConnectWiringTest extends TestCase
 
         $this->assertStringContainsString('$decision=$verifier->verify($requestBody,$signature);', $code);
         $this->assertStringContainsString('if($decision[\'payment\']===null){', $code);
-        $this->assertStringContainsString('->createOrUpdateOrder($payment->getId(),false,$payment);', $code);
+        $this->assertStringContainsString('->createOrUpdateOrder($payment->getId(),false,$payment):', $code);
         $this->assertStringNotContainsString('verifySignature(', $code);
         $this->assertStringNotContainsString('json_decode(', $code);
         $this->assertStringNotContainsString('newPayment(', $code);
@@ -87,12 +87,17 @@ class ConnectWiringTest extends TestCase
     /**
      * Bug: the agent callback wiring is removed or reordered while every pure test
      * stays green: an agent payment settles outside its checkout lock, or unchecked
-     * against its attempt, or the paid-order guard runs after the order changed.
+     * against its attempt, or the paid-order guard runs after the order changed. Or a
+     * callback that did not get its lock answers 200, and MONEI never sends it again.
      */
     public function testAgentCallbacksSettleLockedAndCheckedAndPaidOrdersAreGuarded(): void
     {
         $this->assertStringContainsString(
-            'if($checkoutId===null){Monei::getService(\'service.order\')->createOrUpdateOrder($payment->getId(),false,$payment);}elseif(!$this->settleAgentPayment($payment,$checkoutId)){',
+            '$isSettled=$checkoutId===null?Monei::getService(\'service.order\')->createOrUpdateOrder($payment->getId(),false,$payment):$this->settleAgentPayment($payment,$checkoutId);',
+            $this->method(self::VALIDATION, 'postProcess')
+        );
+        $this->assertMatchesRegularExpression(
+            '/if\(!\$isSettled\)\{[^}]*http_response_code\(503\);[^}]*exit;\}/',
             $this->method(self::VALIDATION, 'postProcess')
         );
         $agent = $this->method(self::VALIDATION, 'settleAgentPayment');

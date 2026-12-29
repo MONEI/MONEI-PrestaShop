@@ -460,7 +460,7 @@ final class AgentOrder
         if (in_array($status, self::SETTLED, true)) {
             return null;
         }
-        // Payments-service lets a new create replace an unconfirmed card payment.
+        // MONEI lets a new create replace an unconfirmed card payment.
         $nextAction = $payment->getNextAction();
         if ($status === 'PENDING' && $nextAction !== null && $nextAction->getType() === 'CONFIRM') {
             return null;
