@@ -93,7 +93,7 @@ Log locations:
 ## Architecture
 
 ### Module Structure
-- **Main Class**: `monei.php` extends PrestaShop's `PaymentModule` (v2.0.0)
+- **Main Class**: `monei.php` extends PrestaShop's `PaymentModule`
 - **Namespace**: `PsMonei` (PSR-4 autoloaded from `/src`)
 - **Service Container**: Uses PrestaShop's dependency injection
   - Admin services: `/config/admin/services.yml`
