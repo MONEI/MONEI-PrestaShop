@@ -302,3 +302,47 @@ test.describe('upgrade to 2.6.0', () => {
         }
     });
 });
+
+test.describe('upgrade to 2.6.2', () => {
+    const PENDING = "name = 'MONEI_STATUS_PENDING'";
+    const pendingStates = () =>
+        mysql(`SELECT IFNULL(id_shop, 0), value FROM ps_configuration WHERE ${PENDING} ORDER BY 1;`)
+            .split('\n')
+            .map((row) => row.split('\t'));
+
+    // Bug caught: an unpaid Multibanco order stays in a state that PrestaShop counts as
+    // paid, or the upgrade overwrites the state that a shop chose.
+    test('replaces only the paid default of a pending payment', async () => {
+        const preparation = getConfig('PS_OS_PREPARATION');
+        mysql(`CREATE TABLE spec_pending AS SELECT * FROM ps_configuration WHERE ${PENDING};`);
+        try {
+            mysql(
+                `DELETE FROM ps_configuration WHERE ${PENDING}; ` +
+                    'INSERT INTO ps_configuration (id_shop, name, value, date_add, date_upd) VALUES ' +
+                    `(NULL, 'MONEI_STATUS_PENDING', '${preparation}', NOW(), NOW()), ` +
+                    "(2, 'MONEI_STATUS_PENDING', '10', NOW(), NOW());"
+            );
+
+            // Called directly: PrestaShop skips a script newer than the module version.
+            const result = psEval(
+                "$m = Module::getInstanceByName('monei'); " +
+                    "require _PS_MODULE_DIR_ . 'monei/upgrade/upgrade-2.6.2.php'; " +
+                    "echo upgrade_module_2_6_2($m) ? 'ok' : 'failed';"
+            );
+
+            expect(result).toBe('ok');
+            const [[, everyShop], [, secondShop]] = pendingStates();
+            expect(secondShop).toBe('10');
+            expect(
+                mysql(
+                    `SELECT module_name, paid, logable FROM ps_order_state WHERE id_order_state = ${Number(everyShop)};`
+                )
+            ).toBe('monei\t0\t0');
+        } finally {
+            mysql(
+                `DELETE FROM ps_configuration WHERE ${PENDING}; ` +
+                    'INSERT INTO ps_configuration SELECT * FROM spec_pending; DROP TABLE spec_pending;'
+            );
+        }
+    });
+});

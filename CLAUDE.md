@@ -141,6 +141,10 @@ makes `saveMoneiPayment` throw. Add each new status that the module must handle 
 `KnownPaymentStatus`. A payment with a status that is not in that list changes
 nothing in the shop, also when the SDK knows the status.
 
+⚠️ The state of a pending payment must not be one that PrestaShop counts as paid
+(`order_state.paid`): the return page makes a Multibanco order before the buyer pays.
+The default is the module's own "Awaiting payment" state.
+
 ### Payment Flow
 1. **Initiation**: Customer selects MONEI payment → `RedirectModuleFrontController`
 2. **Processing**: Creates payment via MONEI API → redirects to MONEI hosted page

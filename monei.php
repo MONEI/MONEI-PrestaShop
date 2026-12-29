@@ -121,7 +121,8 @@ class Monei extends PaymentModule
         Configuration::updateValue('MONEI_STATUS_FAILED', Configuration::get('PS_OS_ERROR'));
         Configuration::updateValue('MONEI_STATUS_REFUNDED', Configuration::get('PS_OS_REFUND'));
         Configuration::updateValue('MONEI_STATUS_PARTIALLY_REFUNDED', Configuration::get('PS_OS_REFUND'));
-        Configuration::updateValue('MONEI_STATUS_PENDING', Configuration::get('PS_OS_PREPARATION'));
+        // validateOrderStates() makes these two: no PrestaShop state fits an unpaid order.
+        Configuration::updateValue('MONEI_STATUS_PENDING', 0);
         Configuration::updateValue('MONEI_STATUS_AUTHORIZED', 0);
         Configuration::updateValue('MONEI_SWITCH_REFUNDS', true);
         // Card layout. The one-line CardInput stays the default; 'split' opts in
@@ -329,8 +330,11 @@ class Monei extends PaymentModule
                         ON (os.`id_order_state` = osl.`id_order_state`)
                     WHERE osl.`name` IN (' . implode(',', array_map(function ($n) { return '\'' . pSQL($n) . '\''; }, $names)) . ')
                         AND os.`module_name` = \'' . pSQL($this->name) . '\'
-                    ORDER BY os.`id_order_state` ASC
-                    LIMIT 1';
+                        AND os.`deleted` = 0
+                    ORDER BY os.`id_order_state` ASC';
+
+            // getValue() adds the LIMIT. No query cache: the state can be new.
+            return (int) Db::getInstance()->getValue($sql, false);
         } catch (Exception $e) {
             Monei::logError('MONEI - findOrderStateByName - Error: ' . $e->getMessage());
 
@@ -452,15 +456,45 @@ class Monei extends PaymentModule
             return true;
         }
 
-        // Try to find an existing state with the same name
-        $existingStateId = $this->findOrderStateByName($englishName);
-        if ($existingStateId) {
-            Configuration::updateValue($configKey, (int) $existingStateId);
+        $stateId = (int) $this->findOrderStateByName($englishName);
+        if ($stateId) {
+            Configuration::updateValue($configKey, $stateId);
 
             return true;
         }
 
-        // Create new state
+        $stateId = $this->addOrderState($englishName, $color, $properties);
+        if (!$stateId) {
+            Monei::logError('MONEI - Failed to create order state ' . $configKey);
+
+            return false;
+        }
+
+        if (Shop::isFeatureActive()) {
+            $shops = Shop::getShops();
+            foreach ($shops as $shop) {
+                Configuration::updateValue($configKey, $stateId, false, null, (int) $shop['id_shop']);
+            }
+        } else {
+            Configuration::updateValue($configKey, $stateId);
+        }
+
+        return true;
+    }
+
+    /**
+     * The module's own state for an order that is not paid yet, made when it is missing.
+     *
+     * @return int 0 when it cannot be made
+     */
+    public function getAwaitingPaymentStateId(): int
+    {
+        return (int) $this->findOrderStateByName('Awaiting payment')
+            ?: $this->addOrderState('Awaiting payment', '#8961A5');
+    }
+
+    private function addOrderState(string $englishName, string $color, array $properties = []): int
+    {
         $order_state = new OrderState();
         $order_state->name = [];
 
@@ -496,28 +530,10 @@ class Monei extends PaymentModule
             $destination = _PS_ROOT_DIR_ . '/img/os/' . (int) $order_state->id . '.gif';
             @copy($source, $destination);
 
-            // Update configuration
-            if (Shop::isFeatureActive()) {
-                $shops = Shop::getShops();
-                foreach ($shops as $shop) {
-                    Configuration::updateValue(
-                        $configKey,
-                        (int) $order_state->id,
-                        false,
-                        null,
-                        (int) $shop['id_shop']
-                    );
-                }
-            } else {
-                Configuration::updateValue($configKey, (int) $order_state->id);
-            }
-
-            return true;
+            return (int) $order_state->id;
         }
 
-        Monei::logError('MONEI - Failed to create order state ' . $configKey);
-
-        return false;
+        return 0;
     }
 
     /**
