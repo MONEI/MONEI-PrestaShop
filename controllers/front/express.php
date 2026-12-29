@@ -8,6 +8,7 @@ use PsMonei\Service\Express\ExpressAddressNormalizer;
 use PsMonei\Service\Express\ExpressCartService;
 use PsMonei\Service\Express\ExpressMethodResolver;
 use PsMonei\Service\Express\ExpressOrderBuilder;
+use PsMonei\Service\Monei\MoneiService;
 
 /**
  * Express checkout endpoints.
@@ -131,7 +132,7 @@ class MoneiExpressModuleFrontController extends ModuleFrontController
 
         return [
             'sessionId' => (string) $this->context->cart->id,
-            'accountId' => $this->accountId(),
+            'accountId' => MoneiService::getStoredAccountId(),
             'currency' => $this->context->currency->iso_code,
             'methods' => $this->resolvedMethods(),
         ];
@@ -827,13 +828,6 @@ class MoneiExpressModuleFrontController extends ModuleFrontController
             $allowed,
             is_array($offered) ? $offered : []
         );
-    }
-
-    private function accountId()
-    {
-        return (bool) Configuration::get('MONEI_PRODUCTION_MODE')
-            ? Configuration::get('MONEI_ACCOUNT_ID')
-            : Configuration::get('MONEI_TEST_ACCOUNT_ID');
     }
 
     private function toMinorUnits($amount)

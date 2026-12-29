@@ -1132,11 +1132,7 @@ class Monei extends PaymentModule
         // Register domain for Apple Pay if it's enabled (either just enabled or already was enabled)
         if ($currentApplePayState) {
             // First check if API keys are configured
-            $apiKey = (bool) Configuration::get('MONEI_PRODUCTION_MODE')
-                ? Configuration::get('MONEI_API_KEY')
-                : Configuration::get('MONEI_TEST_API_KEY');
-
-            if (!$apiKey) {
+            if (!MoneiService::getStoredApiKey()) {
                 if (!$previousApplePayState && $currentApplePayState) {
                     $this->warning[] = $this->l('Apple Pay enabled but cannot verify domain: Please configure your MONEI API keys first.');
                 }
@@ -3660,9 +3656,7 @@ class Monei extends PaymentModule
         // the js_def block before content hooks render.
         Media::addJsDef([
             'moneiExpress' => [
-                'accountId' => (bool) Configuration::get('MONEI_PRODUCTION_MODE')
-                    ? Configuration::get('MONEI_ACCOUNT_ID')
-                    : Configuration::get('MONEI_TEST_ACCOUNT_ID'),
+                'accountId' => MoneiService::getStoredAccountId(),
                 'endpoint' => $this->context->link->getModuleLink('monei', 'express'),
                 'token' => Tools::getToken(false),
                 'currency' => $this->context->currency->iso_code,
@@ -3924,7 +3918,7 @@ class Monei extends PaymentModule
             // silently do not exist, payment.js initialises nothing, and the
             // checkout renders its payment options with no working component.
             $moneiJsDef = [
-                'moneiAccountId' => (bool) Configuration::get('MONEI_PRODUCTION_MODE') ? Configuration::get('MONEI_ACCOUNT_ID') : Configuration::get('MONEI_TEST_ACCOUNT_ID'),
+                'moneiAccountId' => MoneiService::getStoredAccountId(),
                 'moneiCreatePaymentUrlController' => $this->context->link->getModuleLink('monei', 'createPayment'),
                 'moneiToken' => Tools::getToken(false),
                 'moneiCurrency' => $this->context->currency->iso_code,
