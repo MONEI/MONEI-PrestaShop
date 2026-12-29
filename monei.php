@@ -57,7 +57,7 @@ class Monei extends PaymentModule
     protected $moneiClient = false;
 
     const NAME = 'monei';
-    const VERSION = '2.6.1';
+    const VERSION = '2.6.2';
 
     private static $serviceContainer;
     private static $serviceList;
