@@ -118,6 +118,8 @@ class OrderService
             ];
             $isTerminalFailure = in_array($paymentStatus, $terminalFailureStatuses, true);
 
+            // The verifier read the order before its API call and before this lock.
+            \Cache::clean('objectmodel_Order_*');
             $existingOrder = \Order::getByCartId($cartId);
             $existingOrder = \Validate::isLoadedObject($existingOrder) ? $existingOrder : null;
             if ($existingOrder !== null && $existingOrder->module !== $this->moneiInstance->name) {
@@ -327,6 +329,10 @@ class OrderService
             $message = 'Payment ' . $paymentId . ' succeeded after this order was cancelled. The order stays cancelled. Refund the payment.';
         } else {
             $message = 'Payment ' . $paymentId . ' succeeded while this order is held for review. The order state was not changed. Check the payments before fulfillment and refund what is not needed.';
+        }
+        // The marker of a payment that made this order while it was pending exists already.
+        if (strpos((string) $order->note, $message) !== false) {
+            return;
         }
         \Monei::logWarning('[MONEI] ' . $message . ' [order_id=' . $order->id . ']');
         $this->moneiInstance->addOrderNote($order, '[MONEI] ' . $message);
