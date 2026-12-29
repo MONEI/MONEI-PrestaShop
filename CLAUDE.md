@@ -145,6 +145,10 @@ nothing in the shop, also when the SDK knows the status.
 (`order_state.paid`): the return page makes a Multibanco order before the buyer pays.
 The default is the module's own "Awaiting payment" state.
 
+⚠️ PrestaShop makes one order per package of a cart, and one payment pays them all.
+`OrderService::updateExistingOrder()` changes all orders of the cart. The
+`monei2_payment` row is linked to the first one only.
+
 ### Payment Flow
 1. **Initiation**: Customer selects MONEI payment → `RedirectModuleFrontController`
 2. **Processing**: Creates payment via MONEI API → redirects to MONEI hosted page

@@ -34,14 +34,20 @@ class PaymentAmountMatcher
      * @param string $paymentCurrency Payment currency ISO code
      * @param int $expectedAmount Order or cart total in minor units
      * @param string $expectedCurrency Order or cart currency ISO code
+     * @param int $orderCount Orders the payment pays. PrestaShop rounds each order of a
+     *                        split cart on its own, so their sum can differ from the
+     *                        cart total by a cent per order
      */
     public static function matches(
         int $paymentAmount,
         string $paymentCurrency,
         int $expectedAmount,
-        string $expectedCurrency
+        string $expectedCurrency,
+        int $orderCount = 1
     ): bool {
-        return $paymentAmount === $expectedAmount
+        $roundingLimit = $orderCount > 1 ? $orderCount : 0;
+
+        return abs($paymentAmount - $expectedAmount) <= $roundingLimit
             && strtoupper($paymentCurrency) === strtoupper($expectedCurrency);
     }
 }

@@ -343,10 +343,10 @@ class ConnectWiringTest extends TestCase
     {
         $orders = 'src/Service/Order/OrderService.php';
 
-        $this->assertStringContainsString('if(!$this->paymentMatchesOrder($order,$moneiPayment)){return;}', $this->method($orders, 'updateExistingOrder'));
+        $this->assertStringContainsString('if(!$changingOrders||!$this->paymentMatchesOrders($orders,$moneiPayment)){return;}', $this->method($orders, 'updateExistingOrder'));
         $this->assertStringContainsString('if(!$paymentMatchesCart){', $this->method($orders, 'createNewOrder'));
         $this->assertStringContainsString('$orderStateId=(int)\Configuration::get(\'MONEI_STATUS_FAILED\');', $this->method($orders, 'createNewOrder'));
-        $this->assertStringNotContainsString('getStatus()===', $this->method($orders, 'paymentMatchesOrder'));
+        $this->assertStringNotContainsString('getStatus()===', $this->method($orders, 'paymentMatchesOrders'));
     }
 
     /**

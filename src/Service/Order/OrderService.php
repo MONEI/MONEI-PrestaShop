@@ -383,41 +383,98 @@ class OrderService
     private function updateExistingOrder($order, $orderStateId, $moneiPayment)
     {
         $orderState = new \OrderState($orderStateId);
-        if (\Validate::isLoadedObject($orderState)) {
-            if ($this->isValidStateTransition($order->current_state, $orderStateId)) {
-                if (!$this->paymentMatchesOrder($order, $moneiPayment)) {
-                    return;
-                }
+        if (!\Validate::isLoadedObject($orderState)) {
+            return;
+        }
 
-                \Monei::logDebug('[MONEI] Order status transition [order_id=' . $order->id
-                    . ', from_state=' . $order->current_state
-                    . ', to_state=' . $orderStateId
-                    . ', payment_status=' . $moneiPayment->getStatus() . ']');
-
-                $order->setCurrentState($orderStateId);
-                $this->updateOrderPaymentTransactionId($order, $moneiPayment->getId());
-                $this->updateOrderPaymentMethodName($order, $moneiPayment);
-                $this->updateOrderPaymentDetails($order, $moneiPayment);
+        $orders = $this->cartOrders($order);
+        $changingOrders = [];
+        foreach ($orders as $cartOrder) {
+            if ($this->isValidStateTransition($cartOrder->current_state, $orderStateId)) {
+                $changingOrders[] = $cartOrder;
             } else {
-                \Monei::logWarning('[MONEI] Invalid order state transition [order_id=' . $order->id . ', from_state=' . $order->current_state . ', to_state=' . $orderStateId . ']');
+                \Monei::logWarning('[MONEI] Invalid order state transition [order_id=' . $cartOrder->id . ', from_state=' . $cartOrder->current_state . ', to_state=' . $orderStateId . ']');
             }
+        }
+        if (!$changingOrders || !$this->paymentMatchesOrders($orders, $moneiPayment)) {
+            return;
+        }
+        if (count($orders) > 1 && $orderState->paid) {
+            $this->addSplitOrderPayment(end($changingOrders), $moneiPayment);
+        }
+
+        foreach ($changingOrders as $changingOrder) {
+            \Monei::logDebug('[MONEI] Order status transition [order_id=' . $changingOrder->id
+                . ', from_state=' . $changingOrder->current_state
+                . ', to_state=' . $orderStateId
+                . ', payment_status=' . $moneiPayment->getStatus() . ']');
+
+            $changingOrder->setCurrentState($orderStateId);
+            $this->updateOrderPaymentTransactionId($changingOrder, $moneiPayment->getId());
+            $this->updateOrderPaymentMethodName($changingOrder, $moneiPayment);
+            $this->updateOrderPaymentDetails($changingOrder, $moneiPayment);
         }
     }
 
     /**
-     * A payment changes the state of an existing order only when it is for the
-     * order's total and currency.
+     * One payment line for all orders of a cart, as validateOrder makes it. Without it,
+     * a change to a paid state adds a line per order, and PrestaShop subtracts the lines
+     * of the other orders from it.
      */
-    private function paymentMatchesOrder($order, $moneiPayment): bool
+    private function addSplitOrderPayment(\Order $order, Payment $payment): void
     {
-        $orderAmount = PaymentAmountMatcher::toMinorUnits((float) $order->total_paid_tax_incl);
+        foreach ($order->getOrderPaymentCollection() as $orderPayment) {
+            if ($orderPayment->transaction_id === $payment->getId()) {
+                return;
+            }
+        }
+
+        $order->addOrderPayment($payment->getAmount() / 100, $this->getPaymentMethodDisplayName($payment), $payment->getId());
+    }
+
+    /**
+     * The orders of the order's cart. PrestaShop makes one order per package, and one
+     * payment pays them all.
+     *
+     * @return \Order[] the given order first
+     */
+    private function cartOrders(\Order $order): array
+    {
+        $rows = \Db::getInstance()->executeS(
+            'SELECT `id_order` FROM `' . _DB_PREFIX_ . 'orders` WHERE `id_cart` = ' . (int) $order->id_cart
+            . ' AND `id_order` <> ' . (int) $order->id . ' ORDER BY `id_order` ASC',
+            true,
+            false
+        );
+        $orders = [$order];
+        foreach ($rows ?: [] as $row) {
+            $orders[] = new \Order((int) $row['id_order']);
+        }
+
+        return $orders;
+    }
+
+    /**
+     * A payment changes the state of existing orders only when it is for their
+     * combined total and their currency.
+     *
+     * @param \Order[] $orders the orders of one cart
+     */
+    private function paymentMatchesOrders(array $orders, $moneiPayment): bool
+    {
+        $order = $orders[0];
+        $orderAmount = 0;
+        foreach ($orders as $cartOrder) {
+            $orderAmount += PaymentAmountMatcher::toMinorUnits((float) $cartOrder->total_paid_tax_incl);
+        }
         $orderCurrency = (string) (new \Currency((int) $order->id_currency))->iso_code;
 
         if (PaymentAmountMatcher::matches(
             (int) $moneiPayment->getAmount(),
             (string) $moneiPayment->getCurrency(),
             $orderAmount,
-            $orderCurrency
+            $orderCurrency,
+            count($orders)
         )) {
             return true;
         }
