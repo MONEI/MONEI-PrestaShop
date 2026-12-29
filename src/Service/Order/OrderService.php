@@ -70,10 +70,16 @@ class OrderService
 
         try {
             // Check if order already exists
-            $query = 'SELECT * FROM ' . _DB_PREFIX_ . 'monei2_order_payment WHERE id_payment = "' . pSQL($moneiPaymentId) . '"';
-            $orderPaymentExists = $connection->getRow($query);
+            $query = 'SELECT op.*, p.status AS recorded_status FROM ' . _DB_PREFIX_ . 'monei2_order_payment op
+                LEFT JOIN ' . _DB_PREFIX_ . 'monei2_payment p ON p.id_payment = op.id_payment AND p.id_order = op.id_order
+                WHERE op.id_payment = "' . pSQL($moneiPaymentId) . '"';
+            // Doctrine writes the status, so the query cache would keep an old one. A
+            // payment that only got a note for staff has a row without the order.
+            $orderPaymentExists = $connection->getRow($query, false);
 
-            if ($orderPaymentExists) {
+            if ($orderPaymentExists && !($verifiedPayment !== null
+                && PaidOrderGuard::settlesPendingPayment((string) $orderPaymentExists['recorded_status'], (string) $verifiedPayment->getStatus()))
+            ) {
                 // If order already exists and redirect is requested, redirect to confirmation page
                 if ($redirectToConfirmationPage) {
                     $order = new \Order($orderPaymentExists['id_order']);

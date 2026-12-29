@@ -38,4 +38,27 @@ class PaidOrderGuardTest extends TestCase
             'not paid, FAILED' => [false, 'FAILED', false, 'apply'],
         ];
     }
+
+    /**
+     * @dataProvider pendingPaymentCallbacks
+     */
+    public function testACallbackSettlesAPendingPaymentThatHasAnOrder(string $recorded, string $status, bool $expected): void
+    {
+        $this->assertSame($expected, PaidOrderGuard::settlesPendingPayment($recorded, $status));
+    }
+
+    public function pendingPaymentCallbacks(): array
+    {
+        return [
+            // Bug: the buyer pays the Multibanco reference and the order stays pending.
+            'pending, SUCCEEDED' => ['PENDING', 'SUCCEEDED', true],
+            'pending processing, FAILED' => ['PENDING_PROCESSING', 'FAILED', true],
+            // Bug: a repeated callback adds a second pending state to the order.
+            'pending, PENDING_PROCESSING' => ['PENDING', 'PENDING_PROCESSING', false],
+            // Bug: a repeated callback pays an order that staff cancelled since.
+            'succeeded, SUCCEEDED' => ['SUCCEEDED', 'SUCCEEDED', false],
+            // Bug: a held agent payment, which can have a marker and no payment row, is applied.
+            'no payment row, SUCCEEDED' => ['', 'SUCCEEDED', false],
+        ];
+    }
 }
