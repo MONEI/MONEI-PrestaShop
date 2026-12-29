@@ -164,7 +164,7 @@ class AgentAttemptStore implements AgentAttemptStoreInterface
             return true;
         }
 
-        // A duplicate refusal of payments-service retries on the same reservation.
+        // After MONEI refuses a duplicate, the retry uses the same reservation.
         $db->execute(
             'UPDATE `' . _DB_PREFIX_ . 'monei2_agent_attempt` SET `amount` = ' . (int) $values['amount'] . ', `currency` = \'' . pSQL($values['currency'])
             . '\', `lines_hash` = \'' . pSQL($values['linesHash']) . '\', `state` = \'creating\', `started_at` = ' . (int) $values['startedAt'] . ', `result` = NULL'
