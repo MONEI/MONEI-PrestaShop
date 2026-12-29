@@ -323,14 +323,9 @@ test.describe('upgrade to 2.6.2', () => {
                     "(2, 'MONEI_STATUS_PENDING', '10', NOW(), NOW());"
             );
 
-            // Called directly: PrestaShop skips a script newer than the module version.
-            const result = psEval(
-                "$m = Module::getInstanceByName('monei'); " +
-                    "require _PS_MODULE_DIR_ . 'monei/upgrade/upgrade-2.6.2.php'; " +
-                    "echo upgrade_module_2_6_2($m) ? 'ok' : 'failed';"
-            );
+            setInstalledVersion('2.6.1');
+            upgradeModule();
 
-            expect(result).toBe('ok');
             const [[, everyShop], [, secondShop]] = pendingStates();
             expect(secondShop).toBe('10');
             expect(
