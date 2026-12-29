@@ -7,6 +7,7 @@ use Monei\Model\PaymentPaymentMethod;
 use Monei\Model\PaymentStatus;
 use PsMonei\Entity\Monei2CustomerCard;
 use PsMonei\Entity\Monei2Payment;
+use PsMonei\Exception\MoneiException;
 use PsMonei\Repository\ConfigurationStore;
 use PsMonei\Repository\CustomerMappingStore;
 use PsMonei\Service\Agent\AgentAttemptStore;
@@ -3084,7 +3085,7 @@ class Monei extends PaymentModule
      *
      * @return Monei\MoneiClient
      *
-     * @throws PsMonei\Exception\MoneiException
+     * @throws MoneiException
      */
     public function getMoneiClient()
     {
@@ -3404,7 +3405,13 @@ class Monei extends PaymentModule
         }
 
         $moneiService = self::getService('service.monei');
-        $moneiPayment = $moneiService->getMoneiPayment($monei2PaymentEntity->getId());
+
+        try {
+            $moneiPayment = $moneiService->getMoneiPayment($monei2PaymentEntity->getId());
+        } catch (MoneiException $e) {
+            // Already logged. The buyer has an order: its confirmation page must open.
+            return;
+        }
         if ($moneiPayment
             && $moneiPayment->getPaymentMethod()
             && $moneiPayment->getPaymentMethod()->getMethod() === PaymentPaymentMethod::METHOD_MULTIBANCO

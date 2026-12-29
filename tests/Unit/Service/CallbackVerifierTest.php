@@ -342,8 +342,8 @@ class CallbackVerifierTest extends TestCase
     }
 
     /**
-     * Bug: a status this SDK does not know makes the fetch fail with 503, so MONEI
-     * retries a callback that can never settle.
+     * Bug: a status this module does not know answers 503, so MONEI retries a callback
+     * that can never settle, or it settles as a failed payment.
      */
     public function testAFetchedStatusTheSdkDoesNotKnowAnswers200(): void
     {
@@ -352,13 +352,13 @@ class CallbackVerifierTest extends TestCase
         $decision = $this->verifier(self::connectedShop())->verify(self::body(self::paymentFields('SUCCEEDED')), null);
 
         $this->assertSame([200, null, 'unknownValue'], [$decision['status'], $decision['payment'], $decision['reason']]);
-        $this->assertStringContainsString('PaymentStatus', $decision['detail']);
+        $this->assertStringContainsString('SOMETHING_NEW', $decision['detail']);
         $this->assertCount(1, $this->fetches);
     }
 
     /**
-     * Bug: a v2-signed body with a status this SDK does not know is dropped, and the
-     * log does not say why.
+     * Bug: a v2-signed body with a status this module does not know settles as a failed
+     * payment, or it is dropped and the log does not say why.
      */
     public function testASignedStatusTheSdkDoesNotKnowAnswers200WithTheReason(): void
     {
@@ -367,7 +367,24 @@ class CallbackVerifierTest extends TestCase
         $decision = $this->verifier(self::connectedShop())->verify($body, self::sign($body, 'v2', self::SECRET));
 
         $this->assertSame([200, null, 'unknownValue'], [$decision['status'], $decision['payment'], $decision['reason']]);
-        $this->assertStringContainsString('PaymentStatus', $decision['detail']);
+        $this->assertStringContainsString('SOMETHING_NEW', $decision['detail']);
+    }
+
+    /**
+     * Bug: a paid order stays unpaid because MONEI added a payment method, a card brand
+     * or a wallet after this version.
+     */
+    public function testAPaymentWithANewMethodBrandAndWalletIsAccepted(): void
+    {
+        $this->remote = self::paymentFields('SUCCEEDED', ['paymentMethod' => [
+            'method' => 'newmethod',
+            'card' => ['brand' => 'newbrand', 'type' => 'newtype', 'tokenizationMethod' => 'newwallet'],
+        ]]);
+
+        $decision = $this->verifier(self::connectedShop())->verify(self::body($this->remote), null);
+
+        $this->assertSame([200, 'ok'], [$decision['status'], $decision['reason']]);
+        $this->assertSame('SUCCEEDED', $decision['payment']->getStatus());
     }
 
     /**
