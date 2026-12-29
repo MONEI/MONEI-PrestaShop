@@ -186,7 +186,7 @@ class MoneiService
         }
 
         try {
-            return $moneiClient->payments->get($moneiPaymentId);
+            return self::requireKnownStatus($moneiClient->payments->get($moneiPaymentId));
         } catch (\Exception $ex) {
             $errorMessage = $this->extractErrorMessage($ex);
 
@@ -194,6 +194,18 @@ class MoneiService
 
             throw new MoneiException($errorMessage, MoneiException::PAYMENT_NOT_FOUND, $ex);
         }
+    }
+
+    /**
+     * @throws MoneiException for a payment that must change nothing in the shop (KnownPaymentStatus)
+     */
+    private static function requireKnownStatus(Payment $payment): Payment
+    {
+        if (!KnownPaymentStatus::includes($payment->getStatus())) {
+            throw new MoneiException('MONEI answered with an ' . KnownPaymentStatus::describeUnknown($payment->getStatus()) . '. Check the payment in the MONEI Dashboard.', MoneiException::UNKNOWN_PAYMENT_STATUS);
+        }
+
+        return $payment;
     }
 
     public function createMoneiOrderId(int $cartId, ?int $idShop = null)
@@ -446,6 +458,7 @@ class MoneiService
 
     public function saveMoneiPayment(Payment $moneiPayment, int $orderId = 0, int $employeeId = 0)
     {
+        self::requireKnownStatus($moneiPayment);
         $cartId = $this->getCartIdFromPayment($moneiPayment);
 
         $monei2PaymentEntity = $this->moneiPaymentRepository->findOneById($moneiPayment->getId()) ?? new Monei2Payment();
@@ -518,7 +531,9 @@ class MoneiService
             $monei2Refund = new Monei2Refund();
             $monei2Refund->setHistory($monei2HistoryEntity);
             $monei2Refund->setEmployeeId($employeeId);
-            $monei2Refund->setReason($moneiPayment->getLastRefundReason());
+            // The column is an ENUM: a reason it does not list must not stop the save.
+            $reason = $moneiPayment->getLastRefundReason();
+            $monei2Refund->setReason(in_array($reason, Monei2Refund::REASONS, true) ? $reason : null);
             $monei2Refund->setAmount($moneiPayment->getLastRefundAmount());
             $monei2PaymentEntity->addRefund($monei2Refund);
         }
@@ -882,7 +897,7 @@ class MoneiService
         $refundPaymentRequest->setRefundReason($reason);
 
         try {
-            $moneiPayment = $this->getMoneiClient()->payments->refund($moneiPayment->getId(), $refundPaymentRequest);
+            $moneiPayment = self::requireKnownStatus($this->getMoneiClient()->payments->refund($moneiPayment->getId(), $refundPaymentRequest));
         } catch (\Exception $ex) {
             $errorMessage = $this->extractErrorMessage($ex);
 
@@ -935,7 +950,7 @@ class MoneiService
         $captureRequest->setAmount($amount);
 
         try {
-            $capturedPayment = $this->getMoneiClient()->payments->capture($paymentId, $captureRequest);
+            $capturedPayment = self::requireKnownStatus($this->getMoneiClient()->payments->capture($paymentId, $captureRequest));
         } catch (\Exception $ex) {
             $errorMessage = $this->extractErrorMessage($ex);
 

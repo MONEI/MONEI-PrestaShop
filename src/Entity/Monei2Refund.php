@@ -11,6 +11,9 @@ use Doctrine\ORM\Mapping as ORM;
  */
 class Monei2Refund
 {
+    /** The values of the `reason` ENUM in sql/install.php. */
+    public const REASONS = ['duplicated', 'fraudulent', 'requested_by_customer'];
+
     /**
      * @ORM\Id
      *

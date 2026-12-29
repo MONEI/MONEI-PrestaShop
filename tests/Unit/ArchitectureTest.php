@@ -43,6 +43,7 @@ class ArchitectureTest extends TestCase
         'src/Service/Payment/CheckoutToolsMethods.php',
         'src/Service/Monei/CreateRefusal.php',
         'src/Service/Monei/PaymentMethodList.php',
+        'src/Service/Monei/KnownPaymentStatus.php',
     ];
 
     public function testPureClassesReferenceNoGuardedOrPrestaShopClass(): void

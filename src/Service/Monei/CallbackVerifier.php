@@ -315,7 +315,7 @@ final class CallbackVerifier
             $payment = ($this->fetch)($key, $id);
         } catch (\InvalidArgumentException $e) {
             // A retry gets the same answer, so it is not a 503.
-            return self::unknownValue($e);
+            return self::unknownValue($e->getMessage());
         } catch (\Throwable $e) {
             return self::refused(503, 'fetch');
         }
@@ -330,6 +330,9 @@ final class CallbackVerifier
             return self::refused(200, 'livemode');
         }
         $status = $payment->getStatus();
+        if (!KnownPaymentStatus::includes($status)) {
+            return self::unknownValue(KnownPaymentStatus::describeUnknown($status));
+        }
         if (!in_array($status, self::FORWARD[$row['status']] ?? [], true)) {
             return self::refused(200, 'notForward');
         }
@@ -450,19 +453,22 @@ final class CallbackVerifier
         try {
             $payment = ObjectSerializer::deserialize($data, '\Monei\Model\Payment');
         } catch (\InvalidArgumentException $e) {
-            return self::unknownValue($e);
+            return self::unknownValue($e->getMessage());
+        }
+        if (!KnownPaymentStatus::includes($payment->getStatus())) {
+            return self::unknownValue(KnownPaymentStatus::describeUnknown($payment->getStatus()));
         }
 
         return self::accepted($payment);
     }
 
     /**
-     * The SDK's deserialize refuses an enum value it does not know, such as a new
-     * status.
+     * A payment that this version cannot process: a status it does not know, or an
+     * answer that the SDK cannot read.
      */
-    private static function unknownValue(\InvalidArgumentException $e): array
+    private static function unknownValue(string $detail): array
     {
-        return self::refused(200, 'unknownValue') + ['detail' => $e->getMessage()];
+        return self::refused(200, 'unknownValue') + ['detail' => $detail];
     }
 
     private static function accepted(Payment $payment): array

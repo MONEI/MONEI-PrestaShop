@@ -17,6 +17,20 @@ final class PaidOrderGuard
     /** PAID_OUT follows SUCCEEDED, and is the only success callback when that one was lost. */
     public const SUCCESS_STATUSES = ['SUCCEEDED', 'PAID_OUT'];
 
+    private const PENDING_STATUSES = ['PENDING', 'PENDING_PROCESSING'];
+
+    /**
+     * Whether a callback brings the result of a payment that already has an order. The
+     * buyer's return makes a Multibanco order days before the buyer pays.
+     *
+     * @param string $recordedStatus the status in monei2_payment
+     */
+    public static function settlesPendingPayment(string $recordedStatus, string $status): bool
+    {
+        return in_array($recordedStatus, self::PENDING_STATUSES, true)
+            && !in_array($status, self::PENDING_STATUSES, true);
+    }
+
     /**
      * @param bool $isOrderPaid the order has reached a paid state, read inside the lock
      * @param string $status the MONEI status of the payment

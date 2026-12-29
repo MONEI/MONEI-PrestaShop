@@ -13,6 +13,7 @@ class MoneiException extends \Exception
     const MONEI_CLIENT_NOT_INITIALIZED = 106;
     const PAYMENT_REQUEST_NOT_VALID = 107;
     const ORDER_NOT_FOUND = 108;
+    const PAYMENT_NOT_FOUND = 109;
     const MONEI_ACCOUNT_INFORMATION_NOT_FOUND = 110;
     const INVALID_JSON_RESPONSE = 111;
     const INVALID_CRYPTO_HASH = 112;
@@ -32,4 +33,5 @@ class MoneiException extends \Exception
     const CAPTURE_FAILED = 126;
     const API_KEY_NOT_CONFIGURED = 127;
     const INVALID_ORDER_ID_FORMAT = 128;
+    const UNKNOWN_PAYMENT_STATUS = 129;
 }

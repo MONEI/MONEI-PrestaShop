@@ -3,6 +3,7 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+use Monei\Model\PaymentPaymentMethod;
 use Monei\Model\PaymentStatus;
 
 class MoneiConfirmationModuleFrontController extends ModuleFrontController
@@ -101,7 +102,7 @@ class MoneiConfirmationModuleFrontController extends ModuleFrontController
         $paymentId = $payment->getId();
         // Check if this is a Multibanco payment (which can remain pending for days)
         $paymentMethod = $payment->getPaymentMethod();
-        $isMultibanco = $paymentMethod && strtolower($paymentMethod->getType()) === 'multibanco';
+        $isMultibanco = $paymentMethod && $paymentMethod->getMethod() === PaymentPaymentMethod::METHOD_MULTIBANCO;
 
         if ($isMultibanco) {
             // For Multibanco, create the order and show success page with pending message

@@ -136,8 +136,14 @@ Tables (prefixed with `monei2_`):
 
 ⚠️ The `status` columns of `monei2_payment` and `monei2_history` are ENUMs, and
 the connection runs in strict SQL mode: a MONEI status the ENUM does not list
-makes `saveMoneiPayment` throw. Add each new SDK status (`PaymentStatus`) to
-`sql/install.php` and to an upgrade script that runs `ALTER TABLE … MODIFY`.
+makes `saveMoneiPayment` throw. Add each new status that the module must handle to
+`sql/install.php`, to an upgrade script that runs `ALTER TABLE … MODIFY`, and to
+`KnownPaymentStatus`. A payment with a status that is not in that list changes
+nothing in the shop, also when the SDK knows the status.
+
+⚠️ The state of a pending payment must not be one that PrestaShop counts as paid
+(`order_state.paid`): the return page makes a Multibanco order before the buyer pays.
+The default is the module's own "Awaiting payment" state.
 
 ### Payment Flow
 1. **Initiation**: Customer selects MONEI payment → `RedirectModuleFrontController`
@@ -344,5 +350,5 @@ in a container rather than forcing `PHP_CS_FIXER_IGNORE_ENV`.
 ## Version Compatibility
 - PHP: ≥7.4 (composer platform configured)
 - PrestaShop: ≥8.0 (minimum supported version)
-- MONEI PHP SDK: ^2.18.3
+- MONEI PHP SDK: ^2.21.4
 - Build tools: Yarn 4.5.0 (packageManager field enforced)
