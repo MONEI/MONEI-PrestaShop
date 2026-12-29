@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "58d722646abe6d8785f239307ec1cdcf",
+    "content-hash": "9ff3885121ba105940ddb8f1dc6a4101",
     "packages": [
         {
             "name": "monei/monei-php-sdk",
-            "version": "2.21.3",
+            "version": "2.21.4",
             "source": {
                 "type": "git",
                 "url": "https://github.com/MONEI/monei-php-sdk.git",
-                "reference": "f1470855bd99ceb1a957549b2b788a27295d2b4a"
+                "reference": "0cb6638d6434db7724a2baf94ded063efb33335a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/MONEI/monei-php-sdk/zipball/f1470855bd99ceb1a957549b2b788a27295d2b4a",
-                "reference": "f1470855bd99ceb1a957549b2b788a27295d2b4a",
+                "url": "https://api.github.com/repos/MONEI/monei-php-sdk/zipball/0cb6638d6434db7724a2baf94ded063efb33335a",
+                "reference": "0cb6638d6434db7724a2baf94ded063efb33335a",
                 "shasum": ""
             },
             "require": {
@@ -76,10 +76,10 @@
             ],
             "support": {
                 "issues": "https://github.com/MONEI/monei-php-sdk/issues",
-                "source": "https://github.com/MONEI/monei-php-sdk/tree/2.21.3"
+                "source": "https://github.com/MONEI/monei-php-sdk/tree/2.21.4"
             },
-            "time": "2026-12-28T19:30:06+00:00",
-            "published-time": "2026-12-28T19:30:19+00:00"
+            "time": "2026-12-29T09:15:45+00:00",
+            "published-time": "2026-12-29T09:15:57+00:00"
         },
         {
             "name": "prestashop/module-lib-cache-directory-provider",

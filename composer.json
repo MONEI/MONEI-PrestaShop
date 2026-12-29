@@ -22,7 +22,7 @@
         }
     },
     "require": {
-        "monei/monei-php-sdk": "^2.18.3",
+        "monei/monei-php-sdk": "^2.21.4",
         "prestashop/module-lib-service-container": "^2.0"
     },
     "require-dev": {
