@@ -75,9 +75,10 @@ class MoneiValidationModuleFrontController extends ModuleFrontController
                 . ', livemode=' . ($payment->getLivemode() ? '1' : '0') . ']');
 
             $checkoutId = self::agentCheckoutId($payment);
-            if ($checkoutId === null) {
-                Monei::getService('service.order')->createOrUpdateOrder($payment->getId(), false, $payment);
-            } elseif (!$this->settleAgentPayment($payment, $checkoutId)) {
+            $isSettled = $checkoutId === null
+                ? Monei::getService('service.order')->createOrUpdateOrder($payment->getId(), false, $payment)
+                : $this->settleAgentPayment($payment, $checkoutId);
+            if (!$isSettled) {
                 // Temporary: MONEI retries a 503.
                 Monei::logWarning('[MONEI] Webhook not processed [reason=lock, payment_id=' . $payment->getId() . ']');
                 http_response_code(503);
