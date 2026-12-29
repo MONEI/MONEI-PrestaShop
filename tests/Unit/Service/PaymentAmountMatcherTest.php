@@ -46,4 +46,18 @@ class PaymentAmountMatcherTest extends TestCase
         // number_format's default thousands separator would turn 1000.00 into "1,00000".
         $this->assertSame(100000, PaymentAmountMatcher::toMinorUnits(1000.0));
     }
+
+    /** Bug: a discount on a split cart leaves every order unpaid, one cent apart. */
+    public function testASplitCartMayDifferByACentPerOrder(): void
+    {
+        $this->assertTrue(PaymentAmountMatcher::matches(6307, 'EUR', 6306, 'EUR', 2));
+        $this->assertTrue(PaymentAmountMatcher::matches(6304, 'EUR', 6306, 'EUR', 2));
+        $this->assertFalse(PaymentAmountMatcher::matches(6303, 'EUR', 6306, 'EUR', 2));
+    }
+
+    /** Bug: the split cart rounding limit also applies to one order. */
+    public function testOneOrderNeedsTheExactAmount(): void
+    {
+        $this->assertFalse(PaymentAmountMatcher::matches(6307, 'EUR', 6306, 'EUR'));
+    }
 }
